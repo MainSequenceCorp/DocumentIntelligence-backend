@@ -180,3 +180,9 @@ execution:
     site:
       deploy: document-intelligence-site
       needs: [service]
+    # Make the scheduled targets explicit so their grants resolve after the
+    # primary group has created the API and extraction Job on first release.
+    worker-recovery:
+      prepare_image: recover-batches
+    worker-cleanup:
+      prepare_image: cleanup

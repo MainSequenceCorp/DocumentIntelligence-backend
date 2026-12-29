@@ -41,7 +41,7 @@ For other local work, choose a separate private `DI_LOCAL_DIR`, grant file and m
 3. Before first push, create `DOCUMENT_INTELLIGENCE_SETTINGS` and `DOCUMENT_INTELLIGENCE_GRANTS` with empty objects. After target creation populate settings with the extraction Job UID, API release UID and the two Job workload User UIDs. Keep grants empty until prerequisites pass. The API only accepts internal storage requests from those exact workloads. Cleanup lists references and deletes expired objects. Extraction reads, writes and discards private candidates. Recovery can launch the extraction Job. Give the API and extraction workload their required input Bucket and individual Artifact policies. Give them `user` on the selected model-provider credential for catalog checks and extraction. Restrict it to the approved operating period.
 4. Settings load once per process. Grant changes are checked on API operations, dispatch and publication. Restart workloads when changing infrastructure settings. An operator-managed environment may alternatively inject `DI_*` variables and `DI_GRANTS_FILE` or `DI_GRANTS` without setting `DI_SETTINGS_NAME`. Keep local mode disabled.
 5. Run the separate migration Job against the candidate image and verify revision `0001`. Exercise guarded rollback, scoped reads and concurrent admission on the actual database. Release the API and static site after the migration succeeds. Verify the workflow repository name and key resolve the same Environment's API release. The platform supplies `VITE_COMMAND_CENTER_ORIGIN` and the workflow resolves `VITE_DOCUMENT_INTELLIGENCE_API_UID`. Hosted calls use the Command Center iframe SDK. No public ingress or provider keys are needed in the site.
-6. Verify the two schedules and worker images explicitly. Scheduled and manual workers live outside the release execution steps. Enable new callers and provider policies only after the Environment checks below pass.
+6. Verify the two schedules and worker images explicitly. The two scheduled Jobs have separate image preparation steps. Their schedules start independently of the schema step. Keep admission closed during bootstrap. The extraction Job follows the API dependency on first creation. Enable new callers and provider policies only after the Environment checks below pass.
 
 ### DOCUMENT_INTELLIGENCE_SETTINGS
 
@@ -160,6 +160,26 @@ Use `en` for English numeric punctuation and ISO dates. `de` accepts German grou
 - Hourly cleanup at minute 17 UTC retires originals after 24 hours, results after the policy TTL, receipts after seven days, audit events after 90 days and terminal batch selectors after 24 hours. Unreferenced objects have a 24-hour grace period. Expiry blocks reads before deletion. Failed deletions are retried by subsequent sweeps. Inspect `operations/summary/` and workload exit status. Platform inference history and provider storage have separate retention controls.
 - By default recorded inference content is retained by the platform. A published policy can explicitly set `inference_content_ttl` in seconds to schedule SDK `delete_content` for each identified, dedicated sessionless conversation after a terminal attempt. This excludes previews and unknown requests without a conversation UID. Confirm deletion permission for the cleanup identity and the independent provider retention agreement before opting in. Failed deletions are audited and retried. The test uses a stub and does not erase live content.
 - To stop new admissions, disable the policy. To stop pending use, revoke it and remove affected grants. Preserve metadata, reconcile in-flight work, roll back to a compatible service image and select an approved policy for future runs. The additive migration intentionally has no destructive downgrade.
+
+## Verify a hosted synthetic batch
+
+For a release on this checkout's Main Sequence branch, use the generated
+`tests/sample_invoice.py` fixture as the only Artifact in an authorized test
+folder. Select the five fields in `tests/check_invoice.py` and use a dedicated
+native PDF policy with a one-call daily limit. Repeat the same admission key,
+confirm one batch and wait for both the batch and JobRun to finish. While the
+grant and private result remain valid, the signed-in test caller can run
+
+```bash
+uv run --locked python tests/verify_hosted.py "$API_RELEASE_UID" "$BATCH_UID"
+```
+
+This [read-only check](../../tests/verify_hosted.py) compares the source digest,
+the exact JobRun and its arguments, the single extraction attempt, all nine
+page methods, the five expected values and six private evidence responses.
+It does not issue inference. Check the underlying namespace independently for
+opaque references and a single attempt. Remove temporary provider access and
+disable the synthetic policy after verification.
 
 ## Verification boundary
 

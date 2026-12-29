@@ -143,6 +143,8 @@ def test_workflow_and_contract_exports():
         if name in ("api", "recover-batches"):
             assert {"key": "extract-batch", "policy": "runner"} in r["access"]["resources"]
     steps = workflow["execution"]["steps"]
+    assert steps["worker-recovery"] == {"prepare_image": "recover-batches"}
+    assert steps["worker-cleanup"] == {"prepare_image": "cleanup"}
     assert steps["schema"]["run_job"] == "migrate" and steps["service"]["needs"] == ["schema"]
     assert (
         resources["recover-batches"]["spec"]["task_schedule"]["schedule"]["expression"]

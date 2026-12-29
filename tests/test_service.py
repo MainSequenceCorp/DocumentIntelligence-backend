@@ -409,15 +409,22 @@ def test_expiry_tombstones(stack):
     sent = upload(s).json()
     recover(s.svc)
 
+    result = s.client.get(sent["status_url"] + "result/").json()
+    citation = result["segments"][0]["fields"]["total"]["citations"][0]["citation_uid"]
+    evidence = sent["status_url"] + "evidence/" + citation + "/"
+    assert s.client.get(evidence).status_code == 200
+
     def expire(tx):
         for kind in ("input_copy", "result"):
             row = tx.rows(kind, None)[0]
             tx.change(kind, row, expires=0)
 
     s.svc.store.transact(expire)
+    assert s.client.get(evidence).status_code == 410
     assert s.client.get(sent["status_url"] + "result/").status_code == 410
     assert cleanup(s.svc) == {"deleted": 2, "failed": 0}
     assert cleanup(s.svc)["deleted"] == 0
+    assert s.client.get(evidence).status_code == 410
     assert s.client.get(sent["status_url"]).json()["status"] == "expired"
     assert not list((s.root / "vault").iterdir())
 
@@ -1127,3 +1134,39 @@ def test_unset_optional_history_retention_keeps_prior_receipt_digest():
         dict(key="sample", config=dict(POLICY, inference_content_ttl=None))
     )
     assert explicit.data() == config
+
+
+def test_interrupted_folder_keeps_successes_and_reports_partial_coverage(stack):
+    s = stack
+    available, revoked = str(uuid4()), str(uuid4())
+
+    class Interrupted(ArtifactSource):
+        def allowed(self, *args):
+            pass
+
+        def browse(self, *args):
+            yield available
+            yield revoked
+            raise TimeoutError()
+
+        def authorize(self, p, key):
+            if key == revoked:
+                raise Fault(403, "revoked")
+
+    s.svc.artifacts = Interrupted()
+    data = dict(
+        **SPEC, source=dict(kind="artifact_prefix", prefix="incoming/", bucket_uid=str(uuid4()))
+    )
+    receipt = s.post("batches/", data).json()
+    recover(s.svc)
+    path = receipt["status_url"]
+    progress = s.client.get(path).json()
+    assert progress["status"] == progress["coverage"] == "partial"
+    assert progress["counts"] == {"completed": 1, "failed": 1}
+    assert progress["total"] == progress["finished"] == 2
+    (failed,) = s.client.get(path + "items/?state=failed").json()["items"]
+    assert failed["error_code"] == "revoked" and not failed["result_url"]
+    (published,) = s.client.get(receipt["results_url"]).json()["items"]
+    assert s.client.get(published["result_url"]).status_code == 200
+    assert s.client.get(receipt["results_url"], headers=headers(user=OTHER)).status_code == 404
+    assert len(s.calls) == 1

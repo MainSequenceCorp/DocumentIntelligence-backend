@@ -1,6 +1,8 @@
 """Private content stores. A reference is an opaque key, never a URL."""
 
 import os
+import socket
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 from uuid import UUID
@@ -190,6 +192,33 @@ class Artifacts:
         return bytes(data)
 
 
+@contextmanager
+def storage_transport(operation):
+    """Never include signed addresses, provider bodies or credentials in failures."""
+    try:
+        yield
+    except requests.RequestException as exc:
+        reason = "connection_failed"
+        if isinstance(exc, requests.exceptions.SSLError):
+            reason = "tls_failed"
+        elif isinstance(exc, requests.ConnectTimeout):
+            reason = "connect_timeout"
+        elif isinstance(exc, requests.Timeout):
+            reason = "read_timeout"
+        elif isinstance(exc, requests.exceptions.ProxyError):
+            reason = "proxy_failed"
+        else:
+            cause = exc
+            for _ in range(8):
+                if isinstance(cause, socket.gaierror):
+                    reason = "dns_failed"
+                    break
+                if not cause:
+                    break
+                cause = cause.__cause__ or cause.__context__
+        raise Fault(503, f"storage_{operation}_{reason}") from None
+
+
 def download(url, hosts, limit):
     parsed = urlparse(url)
     require(
@@ -200,7 +229,10 @@ def download(url, hosts, limit):
         403,
         "storage_host_denied",
     )
-    with requests.get(url, stream=True, allow_redirects=False, timeout=(5, 25)) as answer:
+    with (
+        storage_transport("download"),
+        requests.get(url, stream=True, allow_redirects=False, timeout=(20, 45)) as answer,
+    ):
         require(answer.status_code == 200, 503, "artifact_unavailable")
         length = answer.headers.get("Content-Length", "")
         require(

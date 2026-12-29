@@ -12,8 +12,8 @@ from mainsequence.client.client import MainSequenceClient
 from mainsequence.client.exceptions import NotFoundError
 
 from .native_pdf import MAX_BYTES
-from .storage import download
-from .store import require, uid
+from .storage import download, storage_transport
+from .store import Fault, require, uid
 
 INTERNAL = "/api/document-intelligence/internal/v1/vault/"
 
@@ -83,9 +83,16 @@ class ArtifactVault:
             403,
             "storage_host_denied",
         )
-        with requests.put(
-            url, headers=address["headers"], data=sealed, timeout=(5, 45), allow_redirects=False
-        ) as response:
+        with (
+            storage_transport("upload"),
+            requests.put(
+                url,
+                headers=address["headers"],
+                data=sealed,
+                timeout=(20, 45),
+                allow_redirects=False,
+            ) as response,
+        ):
             require(200 <= response.status_code < 300, 503, "vault_write_failed")
         item = self.client.request(
             "POST", "artifacts/", json=dict(**params, upload_uid=address["upload_uid"]), timeout=45
@@ -143,7 +150,30 @@ class WorkerVault:
             allow_redirects=False,
             **kwargs,
         )
-        require(response.status_code == 200, 503, "private_storage_unavailable")
+        if response.status_code != 200:
+            try:
+                code = response.json()["code"]
+            except (KeyError, ValueError, TypeError):
+                code = None
+            # Only known service errors can be copied into Job logs.
+            allowed = {
+                f"storage_{op}_{reason}"
+                for op in ("upload", "download")
+                for reason in (
+                    "tls_failed",
+                    "connect_timeout",
+                    "read_timeout",
+                    "proxy_failed",
+                    "dns_failed",
+                    "connection_failed",
+                )
+            }
+            raise Fault(
+                503,
+                code
+                if isinstance(code, str) and code in allowed
+                else "private_storage_unavailable",
+            )
         return response
 
     def get(self, key):

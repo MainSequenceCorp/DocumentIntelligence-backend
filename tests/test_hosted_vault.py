@@ -96,3 +96,29 @@ def test_internal_operations_require_exact_workload(vault):
         assert http.get(obj).status_code == 403
         assert http.get(path, params={"page": 1}).status_code == 200
         assert http.delete(obj).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "error,reason",
+    [
+        (hosted.requests.ConnectTimeout, "connect_timeout"),
+        (hosted.requests.ReadTimeout, "read_timeout"),
+        (hosted.requests.exceptions.SSLError, "tls_failed"),
+        (hosted.requests.ConnectionError, "connection_failed"),
+    ],
+)
+def test_storage_error_excludes_signed_url(error, reason):
+    with pytest.raises(Fault) as exception:
+        with hosted.storage_transport("upload"):
+            raise error("https://objects.invalid/?sensitive")
+    assert str(exception.value) == "storage_upload_" + reason
+    assert exception.value.__suppress_context__
+
+
+def test_runtime_probe_deletes_its_blank_pdf(tmp_path):
+    from jobs.extract_batch import check_runtime
+    from src.document_intelligence.storage import LocalVault
+
+    vault = LocalVault(tmp_path / "vault")
+    check_runtime(vault)
+    assert list(vault.objects()) == []

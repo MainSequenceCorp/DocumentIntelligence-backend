@@ -1,0 +1,182 @@
+api_version: "3.0.0"
+name: document-intelligence
+scope:
+  environments: [production]
+# First application creates the targets. Promote later commits via di-vX.Y.Z tags.
+resources:
+  - key: api
+    kind: fastapi
+    access:
+      branches:
+        - repository: MetaTables
+          policy: reader
+      resources:
+        - key: extract-batch
+          policy: runner
+      buckets:
+        - name: di-private-content
+          policy: contributor
+      secrets:
+        - name: DOCUMENT_INTELLIGENCE_VAULT_KEY
+          policy: value_reader
+        - name: DOCUMENT_INTELLIGENCE_SETTINGS
+          policy: value_reader
+        - name: DOCUMENT_INTELLIGENCE_GRANTS
+          policy: value_reader
+    spec:
+      source_path: api/app/main.py
+      automatic_deployment: true
+      public_ingress: []
+      memory_request: 2Gi
+      container_concurrency: 4
+      cpu_request: "1"
+      spot: false
+      automatic_redeployment:
+        enabled: true
+        tag_regex: '^di-v[0-9]+[.][0-9]+[.][0-9]+$'
+      env_vars:
+        - name: DI_SETTINGS_NAME
+          value: DOCUMENT_INTELLIGENCE_SETTINGS
+
+  - key: migrate
+    kind: job
+    access:
+      branches:
+        - repository: MetaTables
+          policy: reader
+    spec:
+      name: Document intelligence migrate
+      execution_path: jobs/migrate.py
+      max_runtime_seconds: 1800
+      memory_request: "2"
+      cpu_request: "1"
+      spot: false
+      automatic_redeployment:
+        enabled: true
+        tag_regex: '^di-v[0-9]+[.][0-9]+[.][0-9]+$'
+
+  - key: extract-batch
+    kind: job
+    access:
+      branches:
+        - repository: MetaTables
+          policy: reader
+      resources:
+        - key: api
+          policy: user
+      secrets:
+        - name: DOCUMENT_INTELLIGENCE_SETTINGS
+          policy: value_reader
+        - name: DOCUMENT_INTELLIGENCE_GRANTS
+          policy: value_reader
+    spec:
+      name: Document intelligence extract-batch
+      execution_path: jobs/extract_batch.py
+      max_runtime_seconds: 1800
+      memory_request: "2"
+      cpu_request: "1"
+      spot: false
+      automatic_redeployment:
+        enabled: true
+        tag_regex: '^di-v[0-9]+[.][0-9]+[.][0-9]+$'
+      env_vars:
+        - name: DI_SETTINGS_NAME
+          value: DOCUMENT_INTELLIGENCE_SETTINGS
+
+  - key: recover-batches
+    kind: job
+    access:
+      branches:
+        - repository: MetaTables
+          policy: reader
+      resources:
+        - key: extract-batch
+          policy: runner
+      secrets:
+        - name: DOCUMENT_INTELLIGENCE_SETTINGS
+          policy: value_reader
+    spec:
+      name: Document intelligence recover-batches
+      execution_path: jobs/recover_batches.py
+      max_runtime_seconds: 1800
+      memory_request: "2"
+      cpu_request: "1"
+      spot: false
+      automatic_redeployment:
+        enabled: true
+        tag_regex: '^di-v[0-9]+[.][0-9]+[.][0-9]+$'
+      env_vars:
+        - name: DI_SETTINGS_NAME
+          value: DOCUMENT_INTELLIGENCE_SETTINGS
+      task_schedule:
+        schedule:
+          type: crontab
+          expression: "* * * * *"
+          timezone: UTC
+
+  - key: cleanup
+    kind: job
+    access:
+      branches:
+        - repository: MetaTables
+          policy: reader
+      resources:
+        - key: api
+          policy: user
+      secrets:
+        - name: DOCUMENT_INTELLIGENCE_SETTINGS
+          policy: value_reader
+    spec:
+      name: Document intelligence cleanup
+      execution_path: jobs/cleanup.py
+      max_runtime_seconds: 1800
+      memory_request: "2"
+      cpu_request: "1"
+      spot: false
+      automatic_redeployment:
+        enabled: true
+        tag_regex: '^di-v[0-9]+[.][0-9]+[.][0-9]+$'
+      env_vars:
+        - name: DI_SETTINGS_NAME
+          value: DOCUMENT_INTELLIGENCE_SETTINGS
+      task_schedule:
+        schedule:
+          type: crontab
+          expression: "17 * * * *"
+          timezone: UTC
+
+  - key: document-intelligence-site
+    kind: static_site
+    spec:
+      name: Document intelligence
+      root_directory: web
+      source_scope: root_directory
+      framework: vite
+      node_version: "24"
+      output_directory: dist
+      routing_mode: spa
+      automatic_deployment: true
+      automatic_redeployment:
+        enabled: true
+        tag_regex: '^di-v[0-9]+[.][0-9]+[.][0-9]+$'
+      build_environment:
+        VITE_DOCUMENT_INTELLIGENCE_API_UID:
+          resource_release:
+            repository: DocumentIntelligence-backend
+            key: api
+
+execution:
+  steps:
+    image:
+      prepare_image: api
+    schema:
+      run_job: migrate
+      image_from: image
+      needs: [image]
+    service:
+      deploy: api
+      image_from: image
+      needs: [schema]
+    site:
+      deploy: document-intelligence-site
+      needs: [service]

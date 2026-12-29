@@ -1,0 +1,174 @@
+# Operating DocumentIntelligence
+
+**Production release** · The [workflow](../../.mainsequence/workflows/document-intelligence.yaml) targets Production only. The first push to `main` creates the targets. Promote subsequent commits with an exact `di-vX.Y.Z` release tag. The workflow prepares the image, runs the application migration, deploys the authenticated API and builds the site. Check that the independent Jobs run the same commit before admitting work. A successful build alone does not establish extraction readiness.
+
+## Local development
+
+Use Python 3.13 on Linux with `libseccomp.so.2`. Use Node 22.12+ or 24, npm 10+ and the checked-in locks. Keep the synthetic test store private. The decoder requires a separate process with CPU, memory, wall-time, pixel and output limits. Failure to load the syscall filter rejects the input.
+
+```bash
+uv sync --locked
+uv run --locked python -m pytest -q
+npm --prefix web ci
+npm --prefix web run check:theme
+npm --prefix web run check:contract
+npm --prefix web run build
+```
+
+The offline suite uses synthetic inputs with a substitute provider. For the opt-in recorded inference check, sign in with the Main Sequence SDK. Export `DI_ORGANIZATION_UID`, `DI_ENVIRONMENT_UID`, `PROVIDER`, `MODEL` and `CREDENTIAL_UID` for a development Environment and an approved native PDF binding. Use an empty owner-only directory for the first run. The test refuses production and always generates its own synthetic input. It configures one local grant for the signed-in person, three published test revisions and a one-call daily budget.
+
+```bash
+export DI_LOCAL_DIR="$PWD/output/service-test"
+export DI_GRANTS_FILE="$DI_LOCAL_DIR/grants.json"
+uv run --locked python tests/live_service.py
+```
+
+This consumes provider quota. The [smoke test](../../tests/live_service.py) uses the FastAPI test transport, the real SDK identity, local SQLite, private files and the real sessionless inference endpoint. It submits twice under one key, runs the local worker and verifies the returned values and citations. Keep this dedicated store separate from other tests. Use the same directory for receipt recovery.
+
+To inspect the stored result, start these commands in separate terminals with the same environment variables. Open [the local site](http://127.0.0.1:5174/). Use this single-user development API only on a trusted workstation. It accepts loopback connections and uses the signed-in local SDK identity on every request. Never expose it via a tunnel, proxy or shared host.
+
+```bash
+uv run --locked python -m uvicorn api.local_api:app --no-proxy-headers --no-access-log --host 127.0.0.1 --port 8001
+npm --prefix web run dev
+```
+
+For other local work, choose a separate private `DI_LOCAL_DIR`, grant file and matching Environment. Run `uv run --locked python -m jobs.recover_batches` to drain due work once. **This can send authorized documents to the selected provider.** Run `uv run --locked python -m jobs.cleanup` for expiry and orphan cleanup. Local mode has no automatic scheduler. Without `DI_LOCAL_DIR` use the hosted configuration below.
+
+## Configure an Environment
+
+1. Bind the independent API and Jobs to the correct repository branch. Verify the supported MetaTables runtime, namespace and physical data source are private. Only this service's branch may write the namespace. The migration provider declares `data_writer` on `document-intelligence` for the branch. Keep migration authority separate and review the branch access declaration before applying it.
+2. Create the private Main Sequence Bucket `di-private-content` and a Secret named `DOCUMENT_INTELLIGENCE_VAULT_KEY` containing a JSON string of 64 random hex digits. Only the API workload needs access to both. The [Artifact vault](../../src/document_intelligence/hosted_vault.py) seals each object with AES-256-GCM, a fresh nonce and authenticated Bucket and object names. A replacement key would make existing objects unreadable. Plan key backup and re-encryption before rotation. Keep the Bucket separate from input folders. An alternative S3 deployment can omit `DI_VAULT_BUCKET_UID` and use workload IAM and a private, server-side encrypted bucket with read, put and cleanup rights on the service prefix. Verify retention, backups and permanent erasure before accepting customer data.
+3. Before first push, create `DOCUMENT_INTELLIGENCE_SETTINGS` and `DOCUMENT_INTELLIGENCE_GRANTS` with empty objects. After target creation populate settings with the extraction Job UID, API release UID and the two Job workload User UIDs. Keep grants empty until prerequisites pass. The API only accepts internal storage requests from those exact workloads. Cleanup lists references and deletes expired objects. Extraction reads, writes and discards private candidates. Recovery can launch the extraction Job. Give the API and extraction workload their required input Bucket and individual Artifact policies. Give them `user` on the selected model-provider credential for catalog checks and extraction. Restrict it to the approved operating period.
+4. Settings load once per process. Grant changes are checked on API operations, dispatch and publication. Restart workloads when changing infrastructure settings. An operator-managed environment may alternatively inject `DI_*` variables and `DI_GRANTS_FILE` or `DI_GRANTS` without setting `DI_SETTINGS_NAME`. Keep local mode disabled.
+5. Run the separate migration Job against the candidate image and verify revision `0001`. Exercise guarded rollback, scoped reads and concurrent admission on the actual database. Release the API and static site after the migration succeeds. Verify the workflow repository name and key resolve the same Environment's API release. The platform supplies `VITE_COMMAND_CENTER_ORIGIN` and the workflow resolves `VITE_DOCUMENT_INTELLIGENCE_API_UID`. Hosted calls use the Command Center iframe SDK. No public ingress or provider keys are needed in the site.
+6. Verify the two schedules and worker images explicitly. Scheduled and manual workers live outside the release execution steps. Enable new callers and provider policies only after the Environment checks below pass.
+
+### DOCUMENT_INTELLIGENCE_SETTINGS
+
+```json
+{
+  "DI_ORGANIZATION_UID": "00000000-0000-4000-8000-000000000101",
+  "DI_ENVIRONMENT_UID": "00000000-0000-4000-8000-000000000102",
+  "DI_JOB_UID": "00000000-0000-4000-8000-000000000103",
+  "DI_PRIVATE_BUCKET": "di-private-content",
+  "DI_VAULT_BUCKET_UID": "00000000-0000-4000-8000-000000000104",
+  "DI_API_UID": "00000000-0000-4000-8000-000000000105",
+  "DI_EXTRACT_USER_UID": "00000000-0000-4000-8000-000000000106",
+  "DI_CLEANUP_USER_UID": "00000000-0000-4000-8000-000000000107",
+  "DI_ARTIFACT_HOSTS": "upload.example.invalid,buckets.example.invalid"
+}
+```
+
+The Artifact vault requires both the staging upload and final download hosts. With S3 storage an empty `DI_ARTIFACT_HOSTS` disables Artifact input. After qualification, supply a comma-separated list of exact HTTPS storage hostnames. The SDK reads the authorized object description. Signed links stay in memory, redirects are refused, byte length and snapshot digests are checked. Artifact grants require an `expires_at` deadline. The grant's `folders` map is keyed by Bucket UID with a list of permitted prefixes ending in `/`. An example is `{"00000000-0000-4000-8000-000000000111":["incoming/"]}`. Ensure the API and worker have scoped read access to the relevant platform objects and that loss of source authorization removes the delegation. Prefix coverage is an observed traversal with a 1,000-object bound. Use an exact manifest when membership matters.
+
+### DOCUMENT_INTELLIGENCE_GRANTS
+
+Keys are the verified caller UID or `caller_uid/requester_uid` when Main Sequence supplies a delegated requester. Example values below are placeholders. Expiries are Unix seconds. A missing, disabled or expired grant denies use.
+
+```json
+{
+  "00000000-0000-4000-8000-000000000201": {
+    "owner_uid": "00000000-0000-4000-8000-000000000202",
+    "installation_uid": "00000000-0000-4000-8000-000000000203",
+    "expires_at": 1800000000,
+    "partition": "source-a",
+    "roles": ["submit", "read", "evidence"],
+    "purposes": ["purchase-review"]
+  },
+  "00000000-0000-4000-8000-000000000204": {
+    "roles": ["configure", "publish", "operate"],
+    "purposes": []
+  }
+}
+```
+
+Grant only needed roles. `submit` starts work, `read` reads metadata and values, `evidence` reads cited material, `cancel` requests cancellation, `operate` sees scoped counters, `configure` manages drafts, `publish` controls lifecycle, and `preview` plus `submit` runs a private draft. Configuration roles govern the Environment's configuration, separate from document partitions. Assign editors and publishers independently when required.
+
+For a shared workload, use the nested form below under the verified workload
+identity. A Main Sequence delegated requester also forms part of the outer key
+when present. The Drive adapter supplies `X-DI-Installation-UID` on all
+requests, including GETs. Set that UID as the inner key. Do not select the
+owner from an HTTP header. Replace all example UUIDs and the expiry.
+
+```json
+{
+  "00000000-0000-4000-8000-000000000201": {
+    "installations": {
+      "00000000-0000-4000-8000-000000000203": {
+        "owner_uid": "00000000-0000-4000-8000-000000000202",
+        "expires_at": 1800000000,
+        "roles": ["submit", "read", "evidence"],
+        "purposes": ["purchase-review"],
+        "policies": ["office-purchases-visual@1"]
+      }
+    }
+  }
+}
+```
+
+The optional `policies` list restricts permitted policy revisions at admission
+and again before dispatch and publication. An empty list blocks new processing.
+Omitting the list allows all published policies matching the authorized purposes.
+
+An absent or mismatched selector is denied for this form. A dedicated workload
+can omit the header when the operator pins its only installation in the flat
+grant. A worker reloads the grant using the saved caller and installation.
+Owner reassignment changes the partition and blocks old runs.
+
+### Publish a profile and policy
+
+Use Configuration or the [v1 API](../contracts/README.md). Save a binding with the exact catalog provider, credential UID, model, input mode and approved region. Run the catalog check. It confirms discovery and authentication. `qualified` and `retention_approved` are operator attestations after separate live checks. They do not prove model quality, residency or deletion. Publish a matching profile and then a policy referencing the returned revision strings.
+
+```json
+{
+  "key": "purchase-documents",
+  "config": {
+    "template": "purchase",
+    "fields": [
+      "supplier_name", "document_number", "issue_date", "currency", "total",
+      "buyer_name", "line_items.description", "line_items.quantity",
+      "line_items.unit_price", "line_items.tax_rate", "subtotal", "tax"
+    ]
+  }
+}
+```
+
+```json
+{
+  "key": "office-purchases-visual",
+  "config": {
+    "profiles": ["purchase-documents@v1"],
+    "binding": "native@1",
+    "purposes": ["purchase-review"],
+    "region": "eu",
+    "full_document": true,
+    "media": ["application/pdf"],
+    "number_format": "de",
+    "calls_per_day": 100,
+    "result_ttl": 86400
+  }
+}
+```
+
+Use `en` for English numeric punctuation and ISO dates. `de` accepts German grouping and decimal punctuation and printed day-month-year dates with dots. Both preserve printed precision. Mixed or unsupported representations require review. Scanned evidence always requires private human verification. No OCR or post-failure model fallback runs.
+
+## Dispatch and recovery
+
+- HTTP 202 acknowledges durable work. Each admitted batch can launch one JobRun. A bounded launch request returns a JobRun UID when confirmed. The recovery Job runs every minute UTC. Two active batches per organization and Environment each use at most two document threads. Lease duration is 120 seconds with a 30-second heartbeat. Workers stop taking new work at 28 minutes. Batches have a 24-hour deadline.
+- `launch_unknown` holds a slot. Recovery checks registration and up to 200 JobRun records for the exact argument vector. If unresolved, inspect the platform history and workload permissions. Never start a competing launch on a timeout. Only confirmed rejection, terminal execution or expired worker ownership permits replacement.
+- `dispatch_unknown` holds its reservation. Check recorded inference and platform usage by request UID. A known pending request is polled without another completion. Do not manually clear an uncertain reservation or rerun to repair a missing response. Only confirmed pre-admission throttles retry. Budgets count calls per scope per UTC day. Tokens are reported when available. Monetary price ceilings and automated billing reconciliation are outside this build.
+- Hourly cleanup at minute 17 UTC retires originals after 24 hours, results after the policy TTL, receipts after seven days, audit events after 90 days and terminal batch selectors after 24 hours. Unreferenced objects have a 24-hour grace period. Expiry blocks reads before deletion. Failed deletions are retried by subsequent sweeps. Inspect `operations/summary/` and workload exit status. Platform inference history and provider storage have separate retention controls.
+- By default recorded inference content is retained by the platform. A published policy can explicitly set `inference_content_ttl` in seconds to schedule SDK `delete_content` for each identified, dedicated sessionless conversation after a terminal attempt. This excludes previews and unknown requests without a conversation UID. Confirm deletion permission for the cleanup identity and the independent provider retention agreement before opting in. Failed deletions are audited and retried. The test uses a stub and does not erase live content.
+- To stop new admissions, disable the policy. To stop pending use, revoke it and remove affected grants. Preserve metadata, reconcile in-flight work, roll back to a compatible service image and select an approved policy for future runs. The additive migration intentionally has no destructive downgrade.
+
+## Verification boundary
+
+| Evidence | Observed outcome |
+| --- | --- |
+| [Service tests](../../tests/test_service.py) | Synthetic HTTP, history, receipts, delegated partitions, image review, mixed segments, inspection, cancellation, retry, lease recovery, quota accounting, retention and 80 distinct Artifact IDs with one revoked source. Provider and platform objects are simulated. |
+| [Platform tests](../../tests/test_platform.py) | Actual MetaTables migration, registration contracts and compiled statements exercised against SQLite. Guard failure and late transaction rollback checked. |
+| [Development smoke test](../../tests/live_service.py) | One native nine-page PDF, one recorded SDK call, five correct fields, six citations. Checked the page-nine total through the development site. |
+| Local connector compatibility | The current Drive client used its installation header, buyer and line fields to run capabilities, pinned historical upload, replay, version readback, projection and evidence flow against the local API with synthetic data, substituted release transport and provider. No connector code is required by this service. |
+| Still unverified | Hosted workload identity and delegation, workflow admission and scheduling, concurrent remote MetaTables performance, actual Bucket traversal and revocation, provider retention and deletion, IAM, production isolation, hosted iframe transport and real scan accuracy. |
+
+The initial store uses one optimistic commit guard and metadata scans for several listings and sweeps. Assess contention, provider latency, expiry and recovery with a representative hosted load before increasing batch capacity. The decoder's process and syscall limits are one layer of isolation. Qualify the deployment container's filesystem, outbound network and workload boundaries independently.

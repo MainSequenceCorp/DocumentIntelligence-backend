@@ -1,76 +1,84 @@
 # documentintelligence-backend
 
-This repository holds a Python project and a Vite site:
+DocumentIntelligence accepts authorized PDF, PNG and JPEG inputs through a
+versioned FastAPI service. A worker sends a complete document to Main Sequence
+recorded inference once, verifies cited facts and stores the result privately.
+MetaTables hold operational metadata and opaque references only. The standalone
+React site uses the same API as application callers.
 
-- `api/` is the FastAPI application. The Python project (`pyproject.toml`,
-  `src/`) is at the repository root.
-- `web/` is the Vite + React site. Its package manifest, lockfile, source and
-  configuration are all inside `web/`, and nothing in it imports from outside
-  that folder.
+The development API flow has passed a live synthetic native PDF run. Hosted
+workloads, storage and schedules still require Environment qualification.
 
-## Quickstart
+- [HTTP v1 examples](docs/contracts/README.md) and [OpenAPI](docs/contracts/openapi-v1.json)
+- [Local setup, grants, deployment and recovery](docs/operations/README.md)
+- [ADR 0001 · Independent service](docs/adr/0001-document-intelligence.md)
+- [ADR 0002 · One-pass visual extraction through Main Sequence](docs/adr/0002-one-pass-visual-extraction.md)
+- [ADR 0003 · Asynchronous extraction batches and private results](docs/adr/0003-batch-jobs-and-private-results.md)
+- [Implementation and verification plan](docs/implementation-plan.md)
 
+## Run the service locally
 
-
-```bash
-# from the repo root
-pip install -e .
-# or, if uv is available:
-uv pip install -e .
-```
-
-The scaffold intentionally does not generate `requirements.txt` or `uv.lock`.
-Dependency policy belongs to the code repository and can be added explicitly when needed.
-
-## FastAPI application
-
-The starter API is [api/app/main.py](api/app/main.py). Its location is part of
-the Main Sequence discovery contract: deployable FastAPI applications use
-`api/<name>/main.py` from the CodeRepository root. Keep the application under `api/` so
-CodeRepository resource discovery can find it and associate it with the pushed Git
-commit used by the CodeRepository image.
-
-Run the starter locally from the CodeRepository root:
+Use Linux with `libseccomp.so.2`, Python 3.13 and Node 22.12+ or 24.
 
 ```bash
-uvicorn api.app.main:app --host 127.0.0.1 --port 8001
+uv sync --locked
+uv run --locked python -m pytest -q
+npm --prefix web ci
+npm --prefix web run build
 ```
 
-## Site
+Follow [local development](docs/operations/README.md#local-development) to
+create an isolated development store, publish test configuration, submit a
+generated invoice through the API and inspect the private result in the site.
+The opt-in smoke test uses a real Main Sequence provider and consumes quota.
+The offline tests use deterministic replies.
 
-The site is in [web/](web/). Run it locally with Node and npm:
+## Native PDF pilot
+
+Use Python 3.13 and the locked SDK. Run the tests without a model call and
+generate a trusted synthetic invoice with nine pages.
 
 ```bash
-cd web
-npm ci
-npm run dev
+uv sync --locked --python 3.13
+uv run --locked python -m pytest -q
+mkdir -p output/pdf
+uv run --locked python tests/sample_invoice.py output/pdf/native-invoice.pdf
 ```
+
+For the **live** run, use an authorized Main Sequence login on the intended
+backend. Run `uv run --locked mainsequence login` if needed. Set `ENVIRONMENT_UID`,
+`PROVIDER`, `MODEL` and `CREDENTIAL_UID` to the authorized Environment, provider,
+PDF-capable model and configured credential UID from `GET /api/v1/model-providers/`.
+A workload derives its Environment and omits `--environment-uid`. Use an
+approved binding that reads PDF files directly. The command sends the
+original file and can consume provider quota. Keep provider keys on the platform.
+
+```bash
+uv run --locked python -m src.document_intelligence output/pdf/native-invoice.pdf \
+  --run-dir output/native-run \
+  --environment-uid "$ENVIRONMENT_UID" --provider "$PROVIDER" \
+  --model "$MODEL" --credential-uid "$CREDENTIAL_UID"
+uv run --locked python tests/check_invoice.py output/pdf/native-invoice.pdf output/native-run
+```
+
+The first command prints IDs and status. Inspect `output/native-run/receipt.json`
+for the run identity and any failure code. The private `result.json` contains
+the validated extraction. The second command reads the result and rechecks
+five invoice fields and six citations offline. For another trusted PDF, use
+a new directory and skip the fixture-specific checker. Reusing an existing
+directory fails before dispatch. If the result is uncertain, reconcile the
+recorded request before considering a new run.
+
+The pilot is for trusted local fixtures. It parses PDFs in process and
+verifies quotes against the text layer after inference. Unverifiable
+evidence goes to review. Local files have no automatic expiry. Main Sequence
+records model output separately. No extraction values go into MetaTables.
 
 ## Deployment
 
-Creating the repository deploys nothing. The platform deploys what the workflow
-files in `.mainsequence/workflows/` declare. Commit a file there with these
-declarations to deploy the API and the site:
-
-```yaml
-api_version: "3.0.0"
-name: release
-resources:
-  - key: api
-    kind: fastapi
-    spec:
-      source_path: api/app/main.py
-      automatic_deployment: true
-  - key: web
-    kind: static_site
-    spec:
-      name: Web
-      framework: vite
-      root_directory: web
-      source_scope: root_directory
-      automatic_deployment: true
-```
-
-With `source_scope: root_directory`, the site build receives only the files
-under `web/` and runs `npm ci` there, so keep `web/package-lock.json` committed.
-The API image is built from the whole repository.
+The [workflow](.mainsequence/workflows/document-intelligence.yaml) declares the
+authenticated [API](api/app/main.py), [migration and worker Jobs](jobs/) and the
+[standalone site](web/). The initial release targets Production on `main`. Further promotions require a matching `di-vX.Y.Z` tag. The site build
+receives only `web/`. Follow the [operator guide](docs/operations/README.md)
+before releasing or enabling callers. Never deploy the single-user
+`api.local_api` development entry point.

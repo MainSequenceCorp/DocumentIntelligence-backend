@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "contract": "openapi-typescript ../docs/contracts/openapi-v1.json -o src/contract.d.ts",
+    "check:contract": "npm run contract -- --check",
+    "check:theme": "command-center-sdk theme audit --path src/styles.css"
   },
   "dependencies": {
     "@dev-mainsequence/command-center-sdk": "latest",
@@ -18,6 +21,8 @@
     "@types/react": "^19.1.10",
     "@types/react-dom": "^19.1.7",
     "@vitejs/plugin-react": "^6.1.0",
+    "openapi-typescript": "^7.13.0",
+    "prettier": "^3.10.3",
     "typescript": "^5.9.2",
     "vite": "^8.1.5"
   }

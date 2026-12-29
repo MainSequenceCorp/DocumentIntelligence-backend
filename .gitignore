@@ -6,3 +6,10 @@ __pycache__/
 *.egg-info/
 node_modules/
 dist/
+/output/
+/tmp/pdfs/
+.pytest_cache/
+.ruff_cache/
+/web/.agents/skills/command-center/
+/web/*.tsbuildinfo
+/build/

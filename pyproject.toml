@@ -9,14 +9,34 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
   "fastapi>=0.110,<1",
-  "mainsequence",
+  "mainsequence==9.0.57",
+  "mainsequence-metatable>=0.1.96,<0.2",
+  "sqlalchemy>=2,<3",
+  "alembic>=1.15,<2",
+  "python-multipart>=0.0.20",
+  "pillow>=12",
+  "pypdfium2>=4.30,<6",
+  "boto3>=1.38,<2",
+  "cryptography>=46,<51",
+  "requests>=2.32,<3",
+  "pydantic>=2.12,<3",
+  "pypdf==7.4.2",
   "uvicorn==0.52.4",
   "websockets",
 ]
 
+[dependency-groups]
+dev = [
+  "httpx>=0.28,<1",
+  "pyyaml>=6,<7",
+  "ruff>=0.12",
+  "pytest>=8,<10",
+  "reportlab>=4,<5",
+]
+
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["src*", "api*",]
+include = ["src*", "api*", "jobs*"]
 
 [tool.ruff]
 line-length = 100                 # Max line length for Ruff/Black.
@@ -66,7 +86,10 @@ select = ["I"]
 ignore = ["E203", "E501"]
 
 [tool.ruff.lint.isort]
-# Treat these as your own packages so they sort as "first-party".
-known-first-party = ["api", "mainsequence", "src"]
-# (If you use a src/ layout, also set: src-paths = ["src"])
-src-paths = ["src", "api"]
+known-first-party = ["api", "src"]
+
+[tool.setuptools.package-data]
+"src.document_intelligence.migrations" = ["versions/document_intelligence/*.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,83 @@
+# DocumentIntelligence HTTP v1
+
+Use the [OpenAPI document](openapi-v1.json) or fetch `/api/document-intelligence/v1/openapi.json`. All relative paths below use `/api/document-intelligence/v1/`. Main Sequence authenticates the calling release or person. A delegated requester is a separate identity. Use the same verified caller for the entire operation, including retries, polling and evidence.
+
+## Before submitting
+
+1. Obtain a grant for the exact caller, owner, installation and purpose. A dedicated workload can have a single pinned installation. A shared workload sends `X-DI-Installation-UID` on **every request** to select an existing grant. A supplied UID alone confers no authority. See the [operator guide](../operations/README.md).
+2. Call `GET capabilities/`. Require `api_version = 1`, `document-result@v1`, the selected media, input, profile, fields, policy, purpose and roles. Apply your own stricter file and response limits. Check permissions again in the originating system before sending, displaying or forwarding private material.
+3. Persist an independent `Idempotency-Key` per mutation, up to 128 characters from `[a-zA-Z0-9._:-]`. Preserve field order, source revision, exact bytes and head token across retries. A changed request under the same key returns `409 idempotency_conflict`. Receipt retention is seven days. After that, recover by version and implicit run ID before considering any explicit rerun.
+
+## Pin an upload without changing the head
+
+`POST documents/` with `{"external_key":"snapshot_0007"}` returns `document_uid`, `head_revision` and nullable `head_version_uid`. Use an opaque external ID. Never put a filename or customer fact in a key, header or source revision.
+
+`POST documents/{document_uid}/versions/` takes multipart form fields `metadata` (a JSON string) and `file` (the original binary). This example illustrates the metadata. Compute the length and digest from the actual bytes.
+
+```json
+{
+  "source_revision": "rev-7",
+  "expected_head_revision": 0,
+  "advance_head": false,
+  "content_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "byte_length": 127084,
+  "media_type": "application/pdf",
+  "input": {"kind": "upload"},
+  "extraction": {
+    "purpose": "purchase-review",
+    "profile": "purchase-documents@v1",
+    "policy": "office-purchases-visual@1",
+    "fields": ["supplier_name", "document_number", "issue_date", "currency", "total"]
+  }
+}
+```
+
+* A new version with `extraction` returns HTTP 202. Persist `document_uid`, `version_uid`, `batch_uid`, `run_uid`, `status_url` and `results_url`. `job_uid` and `job_run_uid` are nullable. The receipt includes the pinned purpose, profile, policy, requested fields and preview flag. The job starts asynchronously.
+* Omitting `extraction` registers the version alone and returns 201. For intentional head advancement send `advance_head=true` with the current token. The default is true. Stale tokens fail with `409 head_conflict`. An existing source revision cannot change content. Changing the implicit extraction requires an explicit new run.
+* Verify `GET documents/{document_uid}/versions/?source_revision=rev-7` returns exactly one item with the matching digest, byte length, media type, page count, version ID and `implicit_run_uid`. Also available by `GET documents/{document_uid}/versions/{version_uid}/`. `GET documents/{document_uid}/` reads the current head. Never choose a consumer's current version by completion order.
+* Replay the same mutation on a lost response. An upload replay checks the supplied bytes against the digest before returning the original receipt. An Artifact replay checks the current grant and object authorization without re-downloading or decoding the original. Use the status URL for current state.
+* Restore expired input at `POST documents/{document_uid}/versions/{version_uid}/copies/` with just `content_sha256`, `byte_length`, `media_type` and `input` plus the corresponding upload or snapshot. The source digest cannot change. `POST extractions/` accepts `version_uid` and the properties of `extraction` at the top level and deliberately creates a new run.
+
+## Artifact snapshots and batches
+
+For one authorized Artifact use JSON instead of multipart and replace `input` with the following object. The revision is a content snapshot ID, exactly `sha256:` followed by `content_sha256`. Opaque platform versions such as `latest` and `7` are rejected.
+
+```json
+{
+  "kind": "artifact",
+  "artifact_uid": "5bb5d324-0b85-4417-abe9-568fc0593996",
+  "artifact_revision": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
+```
+
+`POST batches/` accepts a selector and the extraction settings at the top level. See the [80-document prefix example](../adr/0003-batch-jobs-and-private-results.md#example-with-80-documents). A manifest contains one to 1,000 entries. Use either `{"version_uid":"eb200cf4-8e37-430a-b54e-d0b783bc8007"}` or an entry with `external_key`, `source_revision`, digest, length, media type and Artifact snapshot input. **Manifest entries are historical only.** `advance_head` may only be false. Do not send `expected_head_revision` or a nested extraction.
+
+```json
+{
+  "source": {
+    "kind": "manifest",
+    "items": [{"version_uid":"eb200cf4-8e37-430a-b54e-d0b783bc8007"}]
+  },
+  "profile": "purchase-documents@v1",
+  "policy": "office-purchases-visual@1",
+  "purpose": "purchase-review",
+  "fields": ["document_number", "currency", "total"]
+}
+```
+
+Use `GET batches/{batch_uid}/` for job history, coverage, counts and progress. `items/` includes discovery failures. `results/` includes published results in publication order, with authenticated `result_url` links and a `reused` flag. A compatible published run may be reused within the exact scope. Two independent submissions still in flight can each incur cost. Reuse an idempotency key for duplicate delivery. `POST batches/{batch_uid}/cancel/` stops future work and preserves committed results.
+
+List responses contain `items`, `next_cursor` and `last_cursor`. Pass `limit` (1–200) and opaque `cursor`. While a batch is running, poll from the last publication cursor after draining the available pages. Expired publications retain their position and lose their result link.
+
+## Read and verify
+
+- Poll `GET extractions/{run_uid}/`. Honor `Retry-After` or `retry_after`. `POST extractions/{run_uid}/cancel/` requests cancellation. A sent request can still incur usage.
+- When `result_available` is true, use `GET extractions/{run_uid}/result/`. Require matching document, version, run, original digest, page count, profile, policy, schema and coverage. The service never files accounting entries. `needs_review` may have no safe payload. Never automatically approve a result with warnings.
+- Retrieve a citation at `GET extractions/{run_uid}/evidence/{citation_uid}/` with the independent `evidence` role. The API returns a UTF-8 excerpt or one PNG crop. `visual_review` means someone must compare the printed region to the model's claim. This check is private and makes no model calls. The original can expire before its result.
+- Pending reads return 202. Expired content returns 410. Unknown, inaccessible or unavailable resources can return 404. Reject mismatched digests, unknown major versions and unsafe warnings. See [error handling](../adr/0001-document-intelligence.md#8-failures-retries-and-retention). Status, errors and batch listings contain no extracted values.
+
+## Manage revisions
+
+Use `profiles/`, `policies/` and `provider-bindings/` for listing and creation. A draft takes `{"key":"sample","config":{...}}`. Fetch `{collection}/{uid}/` and pass its ETag as `If-Match` on PATCH, check, preview, publish, disable and revoke. A stale revision returns 412. Edits replace the complete draft config. Check the saved binding at `provider-bindings/{uid}/check/` without model inference. Preview a policy at `policies/{uid}/preview/` with the explicit extraction request. A preview consumes quota and pins a private draft snapshot. Publishing requires independent permission. Disabling blocks new work. Revocation fences queued work and publication. Use `GET operations/summary/` for scoped counts.
+
+Regenerate the contract with `uv run --locked python -m api.export_contract` then `npm --prefix web run contract`. The web build uses its checked-in types. Verify drift with pytest and `npm --prefix web run check:contract`.

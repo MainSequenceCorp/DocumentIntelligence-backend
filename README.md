@@ -6,8 +6,9 @@ recorded inference once, verifies cited facts and stores the result privately.
 MetaTables hold operational metadata and opaque references only. The standalone
 React site uses the same API as application callers.
 
-The development API flow has passed a live synthetic native PDF run. Hosted
-workloads, storage and schedules still require Environment qualification.
+The API, migration, Jobs and site have deployed to Main Sequence Production.
+The [verification record](docs/operations/README.md#verification-boundary)
+distinguishes infrastructure readiness from native PDF acceptance.
 
 - [HTTP v1 examples](docs/contracts/README.md) and [OpenAPI](docs/contracts/openapi-v1.json)
 - [Local setup, grants, deployment and recovery](docs/operations/README.md)

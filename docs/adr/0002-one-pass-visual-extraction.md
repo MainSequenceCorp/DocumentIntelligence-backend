@@ -1,11 +1,12 @@
 # ADR 0002 · One-pass visual extraction through Main Sequence
 
-**Implemented for development · 29 December 2026** · Companion to [ADR 0001](0001-document-intelligence.md).
+**Implemented · 29 December 2026** · Companion to [ADR 0001](0001-document-intelligence.md).
 The [service engine](../../src/document_intelligence/engine.py) selects the
 native PDF or ordered image path before dispatch. The [API smoke test](../../tests/live_service.py)
 verified a nine-page native PDF in one recorded SDK completion. The
 [trusted CLI pilot](../../src/document_intelligence/native_pdf.py) remains separate.
-Hosted verification and model accuracy on scans are pending.
+See [operations](../operations/README.md#verification-boundary) for the hosted
+test status. Model accuracy on representative scans remains unqualified.
 
 ## Decision
 

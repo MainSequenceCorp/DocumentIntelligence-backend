@@ -161,6 +161,17 @@ Use `en` for English numeric punctuation and ISO dates. `de` accepts German grou
 - By default recorded inference content is retained by the platform. A published policy can explicitly set `inference_content_ttl` in seconds to schedule SDK `delete_content` for each identified, dedicated sessionless conversation after a terminal attempt. This excludes previews and unknown requests without a conversation UID. Confirm deletion permission for the cleanup identity and the independent provider retention agreement before opting in. Failed deletions are audited and retried. The test uses a stub and does not erase live content.
 - To stop new admissions, disable the policy. To stop pending use, revoke it and remove affected grants. Preserve metadata, reconcile in-flight work, roll back to a compatible service image and select an approved policy for future runs. The additive migration intentionally has no destructive downgrade.
 
+## Check a worker image
+
+Run the extraction Job with the single argument `--check-runtime`. It generates
+a blank PDF in memory, checks the isolated decoder and asks the configured API
+to store, read and remove its private probe. It does not submit a batch, read
+a customer's data or invoke inference. Confirm a successful JobRun and both
+readiness messages before admitting a test batch. The API requires the exact
+workload identity for these internal routes. A failed transfer can leave a
+staging object subject to platform expiry. A lost acknowledgment requires
+checking the original JobRun and receipt before proceeding.
+
 ## Verify a hosted synthetic batch
 
 For a release on this checkout's Main Sequence branch, use the generated
@@ -189,6 +200,9 @@ disable the synthetic policy after verification.
 | [Platform tests](../../tests/test_platform.py) | Actual MetaTables migration, registration contracts and compiled statements exercised against SQLite. Guard failure and late transaction rollback checked. |
 | [Development smoke test](../../tests/live_service.py) | One native nine-page PDF, one recorded SDK call, five correct fields, six citations. Checked the page-nine total through the development site. |
 | Local connector compatibility | The current Drive client used its installation header, buyer and line fields to run capabilities, pinned historical upload, replay, version readback, projection and evidence flow against the local API with synthetic data, substituted release transport and provider. No connector code is required by this service. |
-| Still unverified | Hosted workload identity and delegation, workflow admission and scheduling, concurrent remote MetaTables performance, actual Bucket traversal and revocation, provider retention and deletion, IAM, production isolation, hosted iframe transport and real scan accuracy. |
+| Production platform | The first workflow deployed the API with no public ingress and published the site. The application migration finalized revision `0001` and reconciled it on the next release. A stale write failed and the remote commit guard stayed unchanged. A missing caller grant returned 403. |
+| Production Jobs | Migration, scheduler-initiated recovery and manually triggered cleanup succeeded. Cleanup accessed the API's private listing as its own workload. Schedule declarations alone do not measure cadence. |
+| Production storage | The generated nine-page PDF round-tripped through the input Bucket with the expected SHA-256. A separate encrypted object round-tripped and was removed using the operator identity. Initial workload requests stopped after requesting the upload address. No batch or model execution was admitted by these attempts. |
+| Still unverified | Full hosted PDF readback, connector delegation, concurrent remote MetaTables performance, input revocation, provider retention and deletion, hosted iframe transport and real scan accuracy. |
 
 The initial store uses one optimistic commit guard and metadata scans for several listings and sweeps. Assess contention, provider latency, expiry and recovery with a representative hosted load before increasing batch capacity. The decoder's process and syscall limits are one layer of isolation. Qualify the deployment container's filesystem, outbound network and workload boundaries independently.

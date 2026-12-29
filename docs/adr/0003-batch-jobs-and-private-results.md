@@ -1,12 +1,14 @@
 # ADR 0003 · Asynchronous extraction batches and private results
 
-**Implemented for development · 29 December 2026** · Applies to the independent service in
+**Implemented · 29 December 2026** · Applies to the independent service in
 [ADR 0001](0001-document-intelligence.md) and [one-pass extraction](0002-one-pass-visual-extraction.md).
 The [HTTP contract](../contracts/README.md), [worker](../../src/document_intelligence/worker.py)
 and [release workflow](../../.mainsequence/workflows/document-intelligence.yaml)
 are in this repository. Local tests processed 80 distinct synthetic Artifact IDs,
-including a revoked item. Actual hosted Job scheduling, workload access and
-storage remain unqualified. See [operations](../operations/README.md).
+including a revoked item. The production recovery schedule started real
+JobRuns. A manually started cleanup Job read the private listing through its
+own workload identity. See [operations](../operations/README.md#verification-boundary)
+for qualification of the extraction path.
 
 ## Hosted storage decision
 

@@ -6,7 +6,7 @@ validated values with evidence. It can do all of this through HTTP, with no ERP
 installation, connector, browser session, extraction library or provider credentials.
 
 [ADR 0001](adr/0001-document-intelligence.md) accepts the service boundary. Its
-HTTP, persistence and worker implementations are available for development. [ADR 0002](adr/0002-one-pass-visual-extraction.md)
+API, persistence and worker implementations are deployed in Production. [ADR 0002](adr/0002-one-pass-visual-extraction.md)
 specifies a single native PDF completion per document when the exact binding
 is qualified. Ordered page images are an alternative chosen before dispatch.
 No OCR stage or second model pass is planned.
@@ -18,7 +18,7 @@ retrieve completed results through the API while the batch is running.
 ## Implementation status
 
 [Service issue 1](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/issues/1)
-tracks the consumer flow. Use the [versioned HTTP contract](contracts/README.md)
+was closed against the local fixture criteria. Use the [versioned HTTP contract](contracts/README.md)
 and [operator guide](operations/README.md) for the current implementation.
 The sections below retain the broader qualification and adoption plan.
 
@@ -26,8 +26,8 @@ The sections below retain the broader qualification and adoption plan.
 | --- | --- | --- |
 | HTTP | Authenticated v1 intake, scope isolation, exact version history, historical manifests, receipt recovery before restaging, cancellation and scoped reads. | Hosted caller assertions and real owner delegations. |
 | Extraction | One live native PDF call through the service, five values and six citations. Synthetic tests cover mixed documents, inspection, German scan crops and repeated lines. | Live provider support for each mode, representative accuracy, regional handling and deletion. |
-| Batches | Guarded dispatch, lease takeover, two document threads, JobRun recovery, publication cursors and private results. One 80-item test produced 79 published results and one denied item. | Hosted dispatch latency, actual Job schedules, IAM, Artifact snapshot and revocation tests. |
-| Persistence | Additive Alembic migration, compiled MetaTables wire requests exercised against SQLite, rollback checks, retention sweeps and scoped call accounting. | Remote concurrency, S3 lifecycle, production scale, monetary pricing and inference history controls. |
+| Batches | Guarded dispatch, lease takeover, two document threads, JobRun recovery, publication cursors and private results. One 80-item test produced 79 published results and one denied item. | Production recovery runs were observed. Measure dispatch and validate snapshot revocation with representative workloads. |
+| Persistence | Production Job applied Alembic 0001. Real MetaTables rejected a stale guard. Local tests cover rollback, retention and scoped accounting. | Remote contention, private Bucket lifecycle, production scale, pricing and inference retention. |
 | Administration | Command Center transport, configuration revisions and preview, progress, operations and private evidence. Local browser verified the stored page-nine total. | Hosted delegation, navigation, browser role matrix and release validation. |
 | Consumer | Local Drive adapter verified the same HTTP flow with synthetic data and a substitute release transport. | Per-installation workload grant, approved policy and deployed cross-release verification. No other repository was changed. |
 
@@ -308,7 +308,9 @@ business records and additive tables.
 ## Verification checklist
 
 The implementation uses the following suites for the [ADR acceptance cases](adr/0001-document-intelligence.md#acceptance-cases).
-All hosted scenarios are pending.
+See the [hosted verification record](operations/README.md#verification-boundary)
+for the production checks and remaining gaps. Use `tests/verify_hosted.py`
+for the read-only synthetic acceptance test.
 
 | ADR case | Current verification or owner | Step |
 | --- | --- | --- |

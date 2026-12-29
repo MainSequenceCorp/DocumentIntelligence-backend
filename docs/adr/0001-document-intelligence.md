@@ -2,7 +2,7 @@
 
 | Decision record | Value |
 | --- | --- |
-| Status | Service boundary accepted. HTTP v1 implemented locally. Hosted qualification pending. |
+| Status | Service boundary accepted. HTTP v1 deployed. See the [verification record](../operations/README.md#verification-boundary) for remaining production checks. |
 | Owner | [MainSequenceCorp/DocumentIntelligence-backend](https://github.com/MainSequenceCorp/DocumentIntelligence-backend) |
 | Baseline | Python + Vite scaffold [`6617280`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/6617280965bc7804a37a491aec492d225ea87274) and first service decision [`1369038`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/13690387669ab63162bfa02281b95c29f35a6c0c), 29 December 2026 |
 | Supersedes | Standalone extraction library proposal `cba064f` in the retired GitHub-only repository `MainSequenceCorp/DocumentIntelligence` |
@@ -31,8 +31,9 @@ its own private result payload under section 7.
 private storage adapters, coordination schema and [Jobs](../../jobs/) are implemented.
 The local API and worker verified a nine-page synthetic invoice through SDK 9.0.57,
 including receipt replay, five values and six citations. The trusted CLI pilot
-is separate. Hosted release, workload delegation, object storage and scheduling
-still require verification.
+is separate. Production applied the application migration as a Job and deployed
+the API and site. The recovery schedule launched real JobRuns. Maintenance
+access does not grant a connector permission to submit or read documents.
 
 [Background](#1-background) · [Boundaries](#2-ownership-and-boundaries) ·
 [Repository layout](#3-repository-layout) · [Configuration](#4-configuration-and-provider-selection) ·

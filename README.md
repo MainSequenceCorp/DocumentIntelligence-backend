@@ -6,9 +6,10 @@ recorded inference once, verifies cited facts and stores the result privately.
 MetaTables hold operational metadata and opaque references only. The standalone
 React site uses the same API as application callers.
 
-The API, migration, Jobs and site have deployed to Main Sequence Production.
-The [verification record](docs/operations/README.md#verification-boundary)
-distinguishes infrastructure readiness from native PDF acceptance.
+The [hosted verification record](docs/operations/README.md#verification-boundary)
+covers a nine-page synthetic invoice processed through the project's Production
+Environment on the development-stack backend, including the real JobRun,
+MetaTables and encrypted Artifacts.
 
 - [HTTP v1 examples](docs/contracts/README.md) and [OpenAPI](docs/contracts/openapi-v1.json)
 - [Local setup, grants, deployment and recovery](docs/operations/README.md)

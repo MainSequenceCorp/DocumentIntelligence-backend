@@ -31,9 +31,12 @@ its own private result payload under section 7.
 private storage adapters, coordination schema and [Jobs](../../jobs/) are implemented.
 The local API and worker verified a nine-page synthetic invoice through SDK 9.0.57,
 including receipt replay, five values and six citations. The trusted CLI pilot
-is separate. Production applied the application migration as a Job and deployed
-the API and site. The recovery schedule launched real JobRuns. Maintenance
-access does not grant a connector permission to submit or read documents.
+is separate. The Production Environment on the development-stack backend
+applied the migration, deployed the API and site and processed the synthetic
+Artifact through the released Job with SDK 9.0.58. The hosted verifier
+matched all five values and six citations against the original. The recovery
+schedule launched real JobRuns. Maintenance access does not grant a
+connector permission to submit or read documents.
 
 [Background](#1-background) · [Boundaries](#2-ownership-and-boundaries) ·
 [Repository layout](#3-repository-layout) · [Configuration](#4-configuration-and-provider-selection) ·

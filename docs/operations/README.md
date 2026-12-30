@@ -221,6 +221,11 @@ disable the synthetic policy after verification.
 
 ## Verification boundary
 
+Production here means the project's Production Environment on the
+development-stack backend. The separate production backend was outside this
+test. The [infrastructure incident](https://github.com/Main-Sequence-Server-Side/tdag-django/issues/1511)
+records the tenancy and the managed Azure rollout.
+
 | Evidence | Observed outcome |
 | --- | --- |
 | [Service tests](../../tests/test_service.py) | Synthetic HTTP, history, receipts, delegated partitions, image review, mixed segments, inspection, cancellation, retry, lease recovery, quota accounting, retention and 80 distinct Artifact IDs with one revoked source. Provider and platform objects are simulated. |
@@ -230,6 +235,14 @@ disable the synthetic policy after verification.
 | Production platform | The first workflow deployed the API with no public ingress and published the site. The application migration finalized revision `0001` and reconciled it on the next release. A stale write failed and the remote commit guard stayed unchanged. A missing caller grant returned 403. |
 | Production Jobs | Migration, scheduled recovery and cleanup succeeded. Some hourly cleanup runs exceeded the API readiness timeout. The successful listing used the cleanup workload identity and did not transfer file bytes. |
 | Storage incident, 2026-12-30 | On the development-stack backend's Production Environment the operator verified the generated PDF byte for byte, but the API reported `storage_upload_connect_timeout`. The private endpoints were in an excluded range. The managed Azure blueprint upgrades through `v0.1.0-dev.14` restored connectivity. The released Job verified a blank PDF through private write, read and removal. |
-| Still unverified | Full hosted PDF readback, connector delegation, concurrent remote MetaTables performance, input revocation, provider retention and deletion, hosted iframe transport and real scan accuracy. |
+| Hosted extraction, 2026-12-30 | Release `di-v0.1.2` (`1f9ab5d`) used SDK 9.0.58, MetaTables 0.1.99 and Command Center SDK 0.5.23. Both submissions returned HTTP 202 for the same batch and JobRun. The Job completed one nine-page PDF with one recorded inference, five correct values and no warnings. The private Bucket held the sealed result. The operational records contained no invoice values. |
+| Private evidence | The [hosted verifier](../../tests/verify_hosted.py) matched all nine native page hashes and all six distinct citation spans against the synthetic original. The classification and five fields each had a successful evidence read in the audit trail. The attempt count remained one. |
+| Still unverified | Connector delegation, concurrent remote MetaTables performance, input revocation, provider retention and deletion, hosted iframe transport and real scan accuracy. |
+
+The first submission took 63 seconds to acknowledge and its replay took 19.5
+seconds. The Job ran for about five minutes, including a 12-second completion.
+Each evidence request took 20 to 22 seconds. These are observations for one
+synthetic document. Investigate admission latency, evidence reads and remote
+metadata round trips before increasing the load.
 
 The initial store uses one optimistic commit guard and metadata scans for several listings and sweeps. Assess contention, provider latency, expiry and recovery with a representative hosted load before increasing batch capacity. The decoder's process and syscall limits are one layer of isolation. Qualify the deployment container's filesystem, outbound network and workload boundaries independently.

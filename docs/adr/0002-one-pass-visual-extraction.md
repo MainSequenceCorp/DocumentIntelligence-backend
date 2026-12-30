@@ -34,6 +34,21 @@ such runs. The one-call rule applies independently to each document.
 [ADR 0004](0004-coordination-and-snapshots.md) defines the durable dispatch
 and receipt checkpoints that prevent a metadata retry from repeating inference.
 
+### Pin the response schema to the selected fields
+
+New settings include `document@2` in the digest and result provenance. Generate
+separate name enums for requested document fields and requested line fields.
+Omit an entire array from the model schema when the caller selected no fields
+in that group. Only the absent, unrequested group defaults to an empty array in
+the private v1 payload. Keep checking all returned names, duplicates, values
+and citations locally. An unsolicited fact still prevents publication.
+Existing work without a task version retains the original `document@1` request
+so recovery can verify its recorded digest.
+
+This addresses a hosted verification on `di-v0.1.3`. The provider supplied
+additional charge rows on a header-only request. The worker preserved its
+single attempt, marked the item for review and withheld the result.
+
 ## Where a caller asks the LLM
 
 | Need | Entry point | Who chooses the model |

@@ -55,6 +55,7 @@ def settings(tx, p, spec, preview=None):
     )
     binding = verify_policy(tx, pc)
     snapshot = dict(
+        task_version="document@2",
         profile=profile["details"]["config"],
         policy=pc,
         binding=binding["details"]["config"],

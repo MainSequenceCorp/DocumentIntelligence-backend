@@ -1260,3 +1260,73 @@ def test_stale_admission_rechecks_policy_without_restaging(stack, monkeypatch):
     response = s.post("batches/", body)
     assert response.status_code == 409 and len(staged) == 1
     assert len(s.svc.store.transact(lambda tx: tx.rows("batch", None))) == 1
+
+
+def test_selected_model_schema_and_legacy_request():
+    from src.document_intelligence.engine import Reply, prepare, selected_schema, selections
+
+    version = dict(media_type="application/pdf", page_count=9, byte_length=len(PDF))
+    cfg = dict(
+        binding=BIND,
+        policy=dict(POLICY, max_bytes=len(PDF), max_pages=9, number_format="en"),
+        fields=SPEC["fields"],
+        profile=PROFILE,
+    )
+    old, _ = prepare(PDF, version, cfg)
+    assert old["response_schema"] == Reply.model_json_schema()
+    assert "Keep line items in order" in old["messages"][0]["content"]
+    new, _ = prepare(PDF, version, dict(cfg, task_version="document@2"))
+    defs = new["response_schema"]["$defs"]
+    part = defs["Part"]
+    assert "line_items" not in part["properties"] and "line_items" not in part["required"]
+    assert "Keep line items in order" not in new["messages"][0]["content"]
+    assert defs["HeaderValue"]["properties"]["name"]["enum"] == SPEC["fields"]
+    mixed = selected_schema(selections(["total", "line_items.total", "line_items.description"]))[
+        "$defs"
+    ]
+    assert mixed["HeaderValue"]["properties"]["name"]["enum"] == ["total"]
+    assert mixed["LineValue"]["properties"]["name"]["enum"] == ["total", "description"]
+    assert (
+        mixed["Part"]["properties"]["line_items"]["items"]["items"]["$ref"] == "#/$defs/LineValue"
+    )
+    lines = selected_schema(selections(["line_items.total"]))["$defs"]["Part"]
+    assert "fields" not in lines["properties"] and "fields" not in lines["required"]
+
+
+@pytest.mark.parametrize("extra_lines", [False, True])
+def test_header_only_preserves_validation_of_unsolicited_lines(stack, extra_lines):
+    s = stack
+
+    def model(*args):
+        s.calls.append(args[1])
+        reply = model_response(*args)
+        segment = reply.output["content"]["segments"][0]
+        if extra_lines:
+            segment["line_items"] = [
+                [
+                    dict(
+                        name="Service charge",
+                        value="120.00",
+                        quote="Service charge: 120.00",
+                        page=2,
+                        bbox=[],
+                    )
+                ]
+            ]
+        else:
+            del segment["line_items"]
+        return reply
+
+    s.svc.model = model
+    receipt = upload(s).json()
+    recover(s.svc)
+    r = s.client.get(receipt["status_url"]).json()
+    assert len(s.calls) == 1
+    if extra_lines:
+        assert r["status"] == "needs_review" and r["error_code"] == "field_invalid"
+        assert not r["result_available"]
+    else:
+        assert r["status"] == "completed"
+        payload = s.client.get(receipt["status_url"] + "result/").json()
+        assert payload["provenance"]["task_version"] == "document@2"
+        assert payload["segments"][0]["line_items"] == []

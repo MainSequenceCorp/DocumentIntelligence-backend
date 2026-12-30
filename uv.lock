@@ -434,8 +434,8 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.38,<2" },
     { name = "cryptography", specifier = ">=46,<51" },
     { name = "fastapi", specifier = ">=0.110,<1" },
-    { name = "mainsequence", specifier = "==9.0.57" },
-    { name = "mainsequence-metatable", specifier = ">=0.1.96,<0.2" },
+    { name = "mainsequence", specifier = "==9.0.58" },
+    { name = "mainsequence-metatable", specifier = ">=0.1.99,<0.2" },
     { name = "pillow", specifier = ">=12" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "pypdf", specifier = "==7.4.2" },
@@ -717,7 +717,7 @@ wheels = [
 
 [[package]]
 name = "mainsequence"
-version = "9.0.57"
+version = "9.0.58"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cachetools" },
@@ -741,9 +741,9 @@ dependencies = [
     { name = "typer" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e8/44/7b04c5bc3ab8fd4e077e17a1266a3a8c5c9478e3a8b1eb760b36527a3511/mainsequence-9.0.57.tar.gz", hash = "sha256:6ed8d94085f1001b99cea2e7123f4419b12433b8ce8b83a0fa9ffa3947721c7b", size = 488169, upload-time = "2026-12-29T13:13:08.892Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c4/b4/5b3240a73c03312225ba91ee8a9ac6fc83ed0e61642ca91bc015789a512b/mainsequence-9.0.58.tar.gz", hash = "sha256:b2c7206127df6e33e7a206e94dff380a240df7b7e10bca7717e3971d6eeff909", size = 488989, upload-time = "2026-12-30T15:04:28.44Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/64/ec/2c6a401964d389e3c28c78b53f56954feb276411e10365cd1f58aac2725f/mainsequence-9.0.57-py3-none-any.whl", hash = "sha256:ff398d32eaee2204f6d4a34cc2547afca6f8a1651c4eaefd9498044af8fec01a", size = 374077, upload-time = "2026-12-29T13:13:06.853Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/cf/6fda2d89e5049ab8bde5464fc65b58cf330e0c1d6e2bf8581879dac30d54/mainsequence-9.0.58-py3-none-any.whl", hash = "sha256:8afa7953c4181982f59d0577e522fb1c9c62d00350ad6ced8f423849c432de7d", size = 374422, upload-time = "2026-12-30T15:04:26.97Z" },
 ]
 
 [package.optional-dependencies]
@@ -753,7 +753,7 @@ mcp = [
 
 [[package]]
 name = "mainsequence-metatable"
-version = "0.1.98"
+version = "0.1.99"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "alembic" },
@@ -784,9 +784,9 @@ dependencies = [
     { name = "urllib3" },
     { name = "uvicorn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/31/a9/a275219bf46058290ae0d9ba38ce81a2d43c9d548f84ad937a8fb1df2432/mainsequence_metatable-0.1.98.tar.gz", hash = "sha256:3bdeec706e4b245b6a88b3828d80f9ec73bd4fb5aef936b04f7864e81ebfdae5", size = 1654798, upload-time = "2026-12-28T20:17:13.881Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/75/a4/c8c3d95abc5975e8a17e270f0e3e2f51056697cfdf8bbb870463a9e3bcee/mainsequence_metatable-0.1.99.tar.gz", hash = "sha256:6db4a2372ab7e108596d34e61d9fe56d9eb142e48b42de214963b3d1395ee1fa", size = 1662193, upload-time = "2026-12-30T15:18:49.347Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6a/13/1293deb527f921add43bdd162a4d7c251aff097c9e7c399aecbd9979cdd4/mainsequence_metatable-0.1.98-py3-none-any.whl", hash = "sha256:eb59b205b865029d3030bfabace8363fcf2460d911bfb676d51fbf0891d7e944", size = 809783, upload-time = "2026-12-28T20:17:12.461Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/bc/95fb34832dc3c5f21ec7d001d2bcf96fc640c7f522cb564f163be43633b6/mainsequence_metatable-0.1.99-py3-none-any.whl", hash = "sha256:49352aad871116445d9ca03606bf9563437810abce0dd744da329e50d173af6e", size = 813059, upload-time = "2026-12-30T15:18:47.721Z" },
 ]
 
 [[package]]

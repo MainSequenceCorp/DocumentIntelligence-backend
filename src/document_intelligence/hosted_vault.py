@@ -145,7 +145,8 @@ class WorkerVault:
             method,
             INTERNAL + path,
             timeout=(10, 90),
-            ready_timeout=90,
+            # Scale-to-zero API startup can exceed the transfer timeout.
+            ready_timeout=300,
             idempotent=method == "GET",
             allow_redirects=False,
             **kwargs,

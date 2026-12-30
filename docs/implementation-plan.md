@@ -57,7 +57,7 @@ fixture. Require the same routes, tables and worker flow for both profiles.
 ## Native PDF pilot
 
 The [local worker](../src/document_intelligence/native_pdf.py) uses the
-[published SDK 9.0.57](https://pypi.org/project/mainsequence/9.0.57/).
+[published SDK 9.0.58](https://pypi.org/project/mainsequence/9.0.58/).
 The local backend advertised `InferenceDocumentPart` on the recorded
 completion route. [Run the example](../README.md#native-pdf-pilot) with the
 nine-page synthetic invoice. The [acceptance check](../tests/check_invoice.py)

@@ -172,6 +172,32 @@ workload identity for these internal routes. A failed transfer can leave a
 staging object subject to platform expiry. A lost acknowledgment requires
 checking the original JobRun and receipt before proceeding.
 
+### Diagnose a hosted storage timeout
+
+The API obtains a signed upload address from Main Sequence, sends the sealed
+object directly to platform staging, then registers the Artifact. Reads use
+a signed address on the Bucket account. The extraction Job also downloads its
+source Artifact directly. A successful operator upload or a cleanup Job that
+only lists metadata cannot verify these workload connections.
+
+| Workload | Required HTTPS connections for this flow |
+| --- | --- |
+| API in `fapi` | Platform staging for PUT and Bucket storage for GET |
+| Extraction Job in `job-runner` | Bucket storage for GET |
+
+If the decoder succeeds and the API reports `storage_upload_connect_timeout`,
+check how each storage hostname resolves from the workload network. Never
+log signed URLs. Older Azure releases resolved Blob addresses to private
+endpoints outside the permitted outbound ranges. The [managed Azure
+fix](https://github.com/Main-Sequence-Server-Side/tdag-django/issues/1511)
+removed the private DNS link and then the endpoints. Both storage accounts
+now use their public HTTPS addresses with authenticated or signed requests.
+Check the installed blueprint and both workloads before changing permissions.
+Resolve network regressions through the infrastructure release process.
+After rollout, repeat `--check-runtime`, confirm that the probe object was
+removed and run the Artifact batch below to verify the Job's own download.
+Keep caller and provider access closed until the storage probe passes.
+
 ## Verify a hosted synthetic batch
 
 For a release on this checkout's Main Sequence branch, use the generated
@@ -187,7 +213,8 @@ uv run --locked python tests/verify_hosted.py "$API_RELEASE_UID" "$BATCH_UID"
 
 This [read-only check](../../tests/verify_hosted.py) compares the source digest,
 the exact JobRun and its arguments, the single extraction attempt, all nine
-page methods, the five expected values and six private evidence responses.
+page methods and text hashes, the five expected values and six distinct
+private evidence responses against the original page offsets.
 It does not issue inference. Check the underlying namespace independently for
 opaque references and a single attempt. Remove temporary provider access and
 disable the synthetic policy after verification.
@@ -201,8 +228,8 @@ disable the synthetic policy after verification.
 | [Development smoke test](../../tests/live_service.py) | One native nine-page PDF, one recorded SDK call, five correct fields, six citations. Checked the page-nine total through the development site. |
 | Local connector compatibility | The current Drive client used its installation header, buyer and line fields to run capabilities, pinned historical upload, replay, version readback, projection and evidence flow against the local API with synthetic data, substituted release transport and provider. No connector code is required by this service. |
 | Production platform | The first workflow deployed the API with no public ingress and published the site. The application migration finalized revision `0001` and reconciled it on the next release. A stale write failed and the remote commit guard stayed unchanged. A missing caller grant returned 403. |
-| Production Jobs | Migration, scheduler-initiated recovery and manually triggered cleanup succeeded. Cleanup accessed the API's private listing as its own workload. Schedule declarations alone do not measure cadence. |
-| Production storage | The generated nine-page PDF round-tripped through the input Bucket with the expected SHA-256. A separate encrypted object round-tripped and was removed using the operator identity. Initial workload requests stopped after requesting the upload address. No batch or model execution was admitted by these attempts. |
+| Production Jobs | Migration, scheduled recovery and cleanup succeeded. Some hourly cleanup runs exceeded the API readiness timeout. The successful listing used the cleanup workload identity and did not transfer file bytes. |
+| Storage incident, 2026-12-30 | On the development-stack backend's Production Environment the operator verified the generated PDF byte for byte, but the API reported `storage_upload_connect_timeout`. The private endpoints were in an excluded range. The managed Azure blueprint upgrades through `v0.1.0-dev.14` restored connectivity. The released Job verified a blank PDF through private write, read and removal. |
 | Still unverified | Full hosted PDF readback, connector delegation, concurrent remote MetaTables performance, input revocation, provider retention and deletion, hosted iframe transport and real scan accuracy. |
 
 The initial store uses one optimistic commit guard and metadata scans for several listings and sweeps. Assess contention, provider latency, expiry and recovery with a representative hosted load before increasing batch capacity. The decoder's process and syscall limits are one layer of isolation. Qualify the deployment container's filesystem, outbound network and workload boundaries independently.

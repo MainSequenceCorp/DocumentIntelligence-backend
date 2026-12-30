@@ -122,3 +122,22 @@ def test_runtime_probe_deletes_its_blank_pdf(tmp_path):
     vault = LocalVault(tmp_path / "vault")
     check_runtime(vault)
     assert list(vault.objects()) == []
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "DELETE"])
+def test_worker_waits_for_cold_api_before_transfer(monkeypatch, method):
+    calls = []
+
+    def request(verb, url, **options):
+        calls.append((verb, url, options))
+        return SimpleNamespace(status_code=200)
+
+    api = SimpleNamespace(request=request)
+    monkeypatch.setattr(hosted.ResourceRelease, "by_uid", lambda uid: api)
+    hosted.WorkerVault(str(uuid4())).request(method, "")
+    ((verb, url, options),) = calls
+    assert verb == method and url == hosted.INTERNAL
+    assert options["ready_timeout"] == 300
+    assert options["timeout"] == (10, 90)
+    assert options["idempotent"] is (method == "GET")
+    assert not options["allow_redirects"]

@@ -27,9 +27,10 @@ traffic. Confirm one inference, all five expected values and all nine page hashe
 was closed against the local fixture criteria. Use the [versioned HTTP contract](contracts/README.md)
 and [operator guide](operations/README.md) for the current implementation.
 The [successful hosted comparison](operations/README.md#successful-hosted-runs-on-30-december-2026)
-measured 22 core requests on `di-v0.1.4`, down from 163 on `di-v0.1.2`.
-[ADR 0005](adr/0005-extraction-call-budget.md) is implemented locally. The
-offline fixture used **N + 7 foreground MetaTables calls** for N fresh
+measured 13 core MetaTables requests on `di-v0.1.5`, down from 22 on
+`di-v0.1.4` and 163 on `di-v0.1.2`. The latest run verified all six
+citations in one request. [ADR 0005](adr/0005-extraction-call-budget.md)
+is deployed. The offline fixture used **N + 7 foreground MetaTables calls** for N fresh
 buffered PDFs. It measured 8 calls for one, 87 for 80 and 1,007 for 1,000.
 Every size used three reads, four fixed writes and one publication per
 verified private result. The hosted comparison includes runtime context
@@ -39,9 +40,8 @@ and renewals.
 
 The service implementation through [ADR 0005](adr/0005-extraction-call-budget.md)
 passed **129 offline tests** on Python 3.13.14 with Main Sequence 9.0.58
-and MetaTables 0.1.100. The current build is local. Hosted results below
-refer to earlier releases. The remaining rollout checks require authorized
-platform identities and provider access.
+and MetaTables 0.1.100. The same build processed one synthetic nine-page
+PDF in the Production Environment. Larger batch tests remain local.
 
 | Acceptance case | Local evidence |
 | --- | --- |
@@ -60,7 +60,7 @@ and consumer pilots separate from this local record.
 | --- | --- | --- |
 | HTTP | Authenticated v1 intake, scope isolation, exact version history, historical manifests, receipt recovery before restaging, cancellation and scoped reads. | Hosted caller assertions and real owner delegations. |
 | Extraction | One live native PDF call through the service, five values and six citations. Synthetic tests cover mixed documents, inspection, German scan crops and repeated lines. | Live provider support for each mode, representative accuracy, regional handling and deletion. |
-| Batches | The hosted Artifact submission and its replay returned one batch and one JobRun. The offline nested prefix test isolated one replaced file and continued past a denied branch. | Track the 24.7-second admission and 6.1-second replay. Measure grant retrieval, private storage and the [remaining per-call latency](https://github.com/MainSequenceCorp/MetaTables/issues/203#issuecomment-8227966557). Measure larger workloads and validate snapshot revocation. |
+| Batches | The hosted Artifact submission and its replay returned one batch and one JobRun. The offline nested prefix test isolated one replaced file and continued past a denied branch. | Investigate the delay between recorded Job completion and observed terminal status, plus the [publication conflict](operations/README.md#where-the-time-and-requests-went). Measure larger workloads and validate snapshot revocation. |
 | Persistence | The migration Job applied Alembic 0001. Real MetaTables rejected a stale guard. Offline tests enforce the [request budgets](adr/0005-extraction-call-budget.md#decision-and-local-budget). The hosted result row held a reference and metadata pointing to an encrypted Artifact. | Remote contention, private Bucket lifecycle, production scale, pricing and inference retention. |
 | Administration | Command Center transport, configuration revisions and preview, progress, operations and private evidence. Local browser verified role boundaries, conflicting edits and the stored page-nine total. | Hosted delegation, navigation, browser role matrix and release validation. |
 | Consumer | Local Drive adapter verified the same HTTP flow with synthetic data and a substitute release transport. | Per-installation workload grant, approved policy and deployed cross-release verification. No other repository was changed. |

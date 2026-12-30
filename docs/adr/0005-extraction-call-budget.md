@@ -1,10 +1,9 @@
 # ADR 0005 · MetaTables calls per document and private evidence reads
 
-**Implemented and tested locally · 30 December 2026.** This refines
+**Implemented and deployed · 30 December 2026.** This refines
 [ADR 0004](0004-coordination-and-snapshots.md) and the storage and verification
-steps in [ADR 0003](0003-batch-jobs-and-private-results.md). The last hosted
-measurement remains [di-v0.1.4](../operations/README.md#successful-hosted-runs-on-30-december-2026).
-No release, migration or provider call accompanies this decision.
+steps in [ADR 0003](0003-batch-jobs-and-private-results.md). The [hosted comparison](../operations/README.md#successful-hosted-runs-on-30-december-2026)
+covers one nine-page PDF on `di-v0.1.5`. Larger batches were measured locally.
 
 ## What we count
 
@@ -13,7 +12,7 @@ A transaction may contain up to 32 statements including its guard. Count SDK
 runtime discovery, timed heartbeats, retries, status polling and verification
 separately. Count Job, Secret, Artifact and storage traffic separately too.
 
-The hosted nine-page invoice used **59 MetaTables requests**. Only 19 were
+On `di-v0.1.4` the hosted nine-page invoice used **59 MetaTables requests**. Only 19 were
 foreground admission and extraction. Two renewals and one runtime lookup
 brought the core count to 22. Replay, five polls, supplementary checks and six
 individual evidence reads added 37. The same Job spent 35.57 s in foreground
@@ -144,7 +143,7 @@ executes the installed MetaTables SDK's compiled requests against SQLite.
 A separate 80-input pagination test decodes every accessible file and
 includes one denial. [Compiler tests](../../tests/test_platform.py) compile
 the 80- and 1,000-row mutations with the installed PostgreSQL and SQLite
-dialects and execute the compiled SQLite statements. Hosted request size,
+dialects and execute the compiled SQLite statements. For large hosted batches, request size,
 transaction timeouts, Job duration and platform latency remain unverified.
 
 ### Local timing on MetaTables 0.1.100
@@ -277,11 +276,12 @@ a large private Bucket can require multiple requests during recovery. The
 normal path does no listing. Local files use an atomic link and S3 uses
 a conditional create. The reader accepts legacy unwrapped results as well as
 the new private envelope. Release the compatible API before new workers.
-An older reader cannot open new envelopes. No hosted rollout was performed.
+An older reader cannot open new envelopes. The hosted probe on `di-v0.1.5`
+verified the keyed upload, direct read, lookup by key and removal.
 
 ## Grants, Artifacts and storage
 
-| Single fresh input, worker only | Hosted baseline | Local path | Why it remains |
+| Single fresh input, worker only | di-v0.1.4 | Local path without retries | Why it remains |
 | --- | ---: | ---: | --- |
 | Current grant values | 8 | 4 | Browse the selector, capture bytes, authorize dispatch and authorize publication. |
 | Folder browse | 1 | 1 | Discover the observed membership. |
@@ -294,8 +294,9 @@ checks. For N fresh buffered inputs the worker reads grants **1 + 3N** times.
 The default cold path also needs settings lookup and value plus grant name
 lookup. This gives seven Secret requests for one input, down from eleven.
 Optional settings and grant UIDs remove both name lookups, giving five.
-Those totals follow the SDK lookup contract. Only the local adapter calls
-were exercised. Operator configuration remains unchanged.
+On `di-v0.1.5` a publication retry added one grant value and one source
+metadata request. The worker made eight Secret requests and nine outer
+Artifact, Bucket and vault requests in total.
 
 For one input the worker makes eight outer Artifact and vault calls, plus the
 source byte transfer. Multiple inputs add a private membership write. A
@@ -335,8 +336,11 @@ old diagnostic request volume locally gives **26** measured calls, comprising 8 
 replay, 5 polls, 10 supplementary reads and audits, and 2 evidence calls.
 The comparable hosted baseline is 56 data calls after excluding one runtime
 lookup and two renewals from 59. A renewed singleton refreshes its execution
-row before closing. Hosted latency, races and actual renewal counts remain
-unmeasured for this revision.
+row before closing. In the [hosted trace](../operations/hosted-calls.csv),
+`di-v0.1.5` used **31** requests. The five beyond the local 26 comprise
+two runtime-context requests, one renewal, one unsuccessful publication
+transaction and one refresh read. The successful retry published the same
+verified result. The Job made one inference call and finished in 76.60 s.
 
 MetaTables continue to hold operational metadata and opaque references only.
 Extracted values, excerpts, crops, document bytes and model responses stay

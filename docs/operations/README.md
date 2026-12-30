@@ -2,13 +2,13 @@
 
 **Production release** · The [workflow](../../.mainsequence/workflows/document-intelligence.yaml) targets Production only. The first push to `main` creates the targets. Promote subsequent commits with an exact `di-vX.Y.Z` release tag. The workflow prepares the image, runs the application migration, deploys the authenticated API and builds the site. Check that the independent Jobs run the same commit before admitting work. A successful build alone does not establish extraction readiness.
 
-**Local coordination changes** · [ADR 0005](../adr/0005-extraction-call-budget.md)
+**Coordination in `di-v0.1.5`** · [ADR 0005](../adr/0005-extraction-call-budget.md)
 documents the offline call counts, private verified upload and evidence API.
-The local worker assigns an opaque key before inference. The compatible API
+The worker assigns an opaque key before inference. The compatible API
 must support verified keyed uploads, worker-only recovery and both legacy
 and wrapped private results before enabling new workers. An earlier API
 cannot read new envelopes. Retain a compatible reader while any are live.
-The historical traces below describe earlier releases. Drain pending prefix
+Drain pending prefix
 discoveries before rollback to workers without singleton membership support.
 
 ## Local development
@@ -243,7 +243,7 @@ The current local build passed 129 offline tests. The locked SDK compiler
 produced SQL for local execution. The benchmark uses simulated Jobs, Artifacts
 and inference. See [the timings](../adr/0005-extraction-call-budget.md#local-timing-on-metatables-01100)
 and [acceptance cases](../implementation-plan.md#local-acceptance-for-http-v1).
-The historical hosted runs below predate this build.
+The hosted comparison below includes this build and two prior releases.
 
 The local browser used the actual React application and FastAPI routes with
 an isolated synthetic store and a substitute identity. A reader with evidence
@@ -275,7 +275,7 @@ records the tenancy and the managed Azure rollout.
 
 ### Successful hosted runs on 30 December 2026
 
-The final release `di-v0.1.4` (`65eacff`) ran on the same nine-page synthetic
+The previous release `di-v0.1.4` (`65eacff`) ran on the same nine-page synthetic
 Artifact in a fresh verification partition with the same model, five selected
 fields and one-call limit. The only provider request in that Job used the new
 [selection-specific response schema](../adr/0002-one-pass-visual-extraction.md#pin-the-response-schema-to-the-selected-fields).
@@ -286,22 +286,96 @@ metadata and a private reference. The encrypted Artifact was 3,271 bytes.
 After verification the synthetic policy was disabled, the caller grant was
 cleared, all five temporary bindings were removed and the API returned 403.
 
-| Same successful workflow | di-v0.1.2 | di-v0.1.4 |
+Release `di-v0.1.5` ([`e340262`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/e3402626db5a51b02d55335a1d9cadac176db334))
+completed migration, API and site activation and the private storage probe.
+The API and all four Jobs reported the tagged commit. The input matched the
+[synthetic original](../../tests/sample_invoice.py) byte for byte. The new
+partition used the same profile, `gpt-5.6-luna` binding, policy settings,
+field order and one-call limit. The replay returned the same batch and JobRun.
+
+| Same successful workflow | di-v0.1.2 | di-v0.1.4 | di-v0.1.5 |
+| --- | ---: | ---: | ---: |
+| Client to 202 with JobRun ID | 63.0 s | 24.7 s | 17.02 s |
+| Replay with same key | 19.5 s | 6.1 s | 3.52 s |
+| Job wall time | 303.34 s | 114.28 s | 76.60 s |
+| Model request | 12.05 s | 9.20 s | 9.63 s |
+| Admission data calls | 27 | 4 | 3 |
+| Worker data calls including renewals and retries | 131 | 17 | 8 |
+| Runtime-context calls | 5 | 1 | 2 |
+| Total core MetaTables requests | 163 | 22 | 13 |
+| Core database statements | 716 | 127 | 75 |
+| Guard conflicts | 4 | 0 | 1 |
+| Data calls per evidence request | 8 | 3 | 2 |
+| Citations per evidence request | 1 | 1 | 6 |
+| Median time per evidence request at the API | 21.13 s | 12.26 s | 7.68 s |
+| All MetaTables requests including replay, monitoring and verification | 313 | 59 | 31 |
+| All database statements on that path | 1,336 | 297 | 155 |
+
+#### Verification on di-v0.1.5
+
+JobRun `cb4f7262-68a4-49b0-8f51-a1dfca8b4103` finished one fresh extraction
+without warnings. The [verifier](../../tests/verify_hosted.py) matched all
+nine native text hashes, all six distinct private excerpts and their exact
+offsets. Page 1 supported the supplier invoice classification and `AFS-008461`.
+Page 9 supported `USD`, subtotal `840.00`, tax `67.20` and total `907.20`.
+The attempt matched the provider receipt. Two result reads and one grouped
+evidence request were audited. The single result row held a reference,
+digest, expiry, schema version and warning codes. The inspected operational
+records contained no invoice values. The sealed Artifact was 3,402 bytes.
+
+After verification the test policy was disabled, all four temporary bindings
+and the caller grant were removed, and the API returned 403. Reusing a qualified
+binding required provider access only for the worker.
+
+#### Where the time and requests went
+
+The [sanitized dependency trace](hosted-calls.csv) contains one row per direct
+API or worker call for each of the two latest runs. The MetaTables duration
+and SQL count on each matched row describe the same request. Direct call counts
+exclude operator SDK queries, setup, cleanup, unrelated traffic, raw blob
+transfers and nested vault calls already timed by the worker. The new worker's three
+vault requests triggered seven nested platform calls.
+
+| Stage | Direct calls 0.1.4 | Direct calls 0.1.5 | MetaTables 0.1.4 | MetaTables 0.1.5 |
+| --- | ---: | ---: | ---: | ---: |
+| Admission | 10 | 9 | 4 | 3 |
+| Worker including runtime context | 48 | 34 | 18 | 10 |
+| Replay | 3 | 2 | 2 | 1 |
+| Five progress polls | 10 | 10 | 5 | 5 |
+| Readback and audits | 24 | 23 | 12 | 10 |
+| All six citations | 48 | 6 | 18 | 2 |
+| **Total** | **143** | **84** | **59** | **31** |
+
+The six individual evidence requests previously took 74.21 s of API time
+in aggregate. The single POST took 7.68 s at the API and 8.67 s at the client.
+The number of progress polls was held constant. Poll spacing differed.
+
+On `di-v0.1.5` admission spent 5.73 s in MetaTables, 4.03 s storing the
+selector, 3.86 s looking up and starting the Job and 1.55 s checking the
+grant. Transport and other work accounted for 1.85 s. The Job started
+before HTTP 202. Submission to recorded Job end took 89.99 s. The last
+worker transaction finished at 21:56:35 UTC and the recorded end was 21:56:38.
+The SDK polling loop observed success around 21:58:07, about 89 s later.
+That delay is outside the Job wall time. Clients can check the service's
+batch and result endpoints independently of JobRun status.
+
+| Worker time | di-v0.1.4 | di-v0.1.5 |
 | --- | ---: | ---: |
-| Client to 202 with JobRun ID | 63.0 s | 24.7 s |
-| Replay with same key | 19.5 s | 6.1 s |
-| Job wall time | 303.34 s | 114.28 s |
-| Model request | 12.05 s | 9.20 s |
-| Admission data calls | 27 | 4 |
-| Worker data calls including renewals | 131 | 17 |
-| Runtime-context calls | 5 | 1 |
-| Total core MetaTables requests | 163 | 22 |
-| Core database statements | 716 | 127 |
-| Guard conflicts | 4 | 0 |
-| Data calls per evidence read | 8 | 3 |
-| Median evidence time at the API | 21.13 s | 12.26 s |
-| All MetaTables requests including replay, monitoring and verification | 313 | 59 |
-| All database statements on that path | 1,336 | 297 |
+| Foreground MetaTables data requests | 35.57 s | 17.39 s |
+| Artifacts, Bucket and private vault | 29.94 s | 19.24 s |
+| Settings and grants | 22.61 s | 11.93 s |
+| Model request | 9.20 s | 9.63 s |
+| Startup, context, other platform calls, local work and finalization | 16.97 s | 18.41 s |
+
+The new core path used four reads, seven transaction attempts and two
+runtime-context requests. A lease renewal completed in the same second as
+the verified result upload. Publication returned HTTP 409, then the worker
+refreshed context and state, rechecked the grant and source, and committed.
+The trace does not identify which guard failed. The retry added no model
+request or duplicate result. Including the retry, the worker made eight Secret calls and nine
+Artifact, Bucket and vault calls. The renewal overlapped foreground work.
+
+#### Earlier measurements
 
 The `di-v0.1.4` trace has 10 core reads and 11 transactions, including two independent
 lease renewals. Outside the core flow, replay used two reads, five monitor
@@ -309,7 +383,7 @@ polls used five reads, the readback checks used twelve calls and six citation
 checks used eighteen calls. The earlier run needed eight monitor polls.
 Both totals exclude operator queries, setup, cleanup and unrelated scheduled Jobs.
 
-The four admission data calls took 11.04 s. Private selector storage took
+On `di-v0.1.4` the four admission data calls took 11.04 s. Private selector storage took
 5.25 s, Job lookup and launch 4.14 s, and grant verification 2.16 s. The
 remaining 2.11 s includes transport and local work. During the Job, foreground
 MetaTables data requests took 35.57 s, storage and Artifacts 29.94 s,

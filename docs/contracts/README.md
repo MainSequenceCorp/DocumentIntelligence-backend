@@ -91,11 +91,11 @@ no permission to open a result or citation.
 
 ### Verify several citations together
 
-The locally implemented `POST extractions/{run_uid}/evidence/` is a private,
+The `POST extractions/{run_uid}/evidence/` is a private,
 read-only request. It uses the same identity, installation header and
 `evidence` role as the single GET. No idempotency key is required. Check the
-target release's OpenAPI before using it. The hosted `di-v0.1.4` baseline
-supports the individual GET.
+target release's OpenAPI before using it. Release `di-v0.1.5` verified the
+grouped POST with six citations. On `di-v0.1.4` use the individual GET.
 
 ```json
 {"citation_uids":["97a81628-d15a-4983-9bc5-72ebd1cc74df","e7e22e35-254c-475e-ae98-5d1a26fdb209"]}

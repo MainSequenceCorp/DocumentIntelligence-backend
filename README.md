@@ -6,7 +6,7 @@ recorded inference once, verifies cited facts and stores the result privately.
 MetaTables hold operational metadata and opaque references only. The standalone
 React site uses the same API as application callers.
 
-The [local batch implementation](docs/adr/0005-extraction-call-budget.md#scaling-across-documents)
+The [batch implementation](docs/adr/0005-extraction-call-budget.md#scaling-across-documents)
 registers a fresh Artifact list in one transaction. Each verified private
 JSON result then triggers one publication transaction. A 1,000-PDF synthetic
 batch used 1,007 foreground MetaTables calls, excluding renewals and observers.
@@ -17,7 +17,8 @@ for the 80- and 1,000-document runs.
 The [hosted verification record](docs/operations/README.md#verification-boundary)
 covers a nine-page synthetic invoice processed through the project's Production
 Environment on the development-stack backend, including the real JobRun,
-MetaTables and encrypted Artifacts.
+MetaTables and encrypted Artifacts. The [release comparison](docs/operations/README.md#successful-hosted-runs-on-30-december-2026)
+records 13 core MetaTables requests and 31 including replay and verification on `di-v0.1.5`.
 
 - [HTTP v1 examples](docs/contracts/README.md) and [OpenAPI](docs/contracts/openapi-v1.json)
 - [Local setup, grants, deployment and recovery](docs/operations/README.md)

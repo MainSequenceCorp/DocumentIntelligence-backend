@@ -2,7 +2,7 @@
 
 | Decision record | Value |
 | --- | --- |
-| Status | Service boundary accepted. HTTP v1 deployed on an earlier release. ADR 0005 verified locally. See the [verification record](../operations/README.md#verification-boundary) for remaining production checks. |
+| Status | Service boundary accepted. HTTP v1 and ADR 0005 deployed in `di-v0.1.5`. See the [verification record](../operations/README.md#verification-boundary) for remaining production checks. |
 | Owner | [MainSequenceCorp/DocumentIntelligence-backend](https://github.com/MainSequenceCorp/DocumentIntelligence-backend) |
 | Baseline | Python + Vite scaffold [`6617280`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/6617280965bc7804a37a491aec492d225ea87274) and first service decision [`1369038`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/13690387669ab63162bfa02281b95c29f35a6c0c), 29 December 2026 |
 | Supersedes | Standalone extraction library proposal `cba064f` in the retired GitHub-only repository `MainSequenceCorp/DocumentIntelligence` |
@@ -28,11 +28,11 @@ adds asynchronous Artifact batches and JobRun tracking. Each extraction keeps
 its own private result payload under section 7. [ADR 0005](0005-extraction-call-budget.md)
 defines one registration transaction for the captured membership, one
 publication per verified private result, crash recovery and grouped evidence reads.
-The hosted baseline predates those changes.
+The [hosted verification](../operations/README.md#verification-on-di-v015) covered a single PDF.
 
 **Current state.** The [authenticated API](../../api/app/main.py), [React site](../../web/src/App.tsx),
 private storage adapters, coordination schema and [Jobs](../../jobs/) are implemented.
-The current local build uses Main Sequence 9.0.58 and MetaTables 0.1.100.
+Release `di-v0.1.5` uses Main Sequence 9.0.58 and MetaTables 0.1.100.
 The [independent client test](../../tests/test_service.py) processes the same
 rotated German invoice through a personal upload and an installation-scoped
 Artifact. The clients recover their own evidence and cannot see each other's

@@ -4,21 +4,20 @@ import time
 
 from mainsequence.client import InferenceClient, JobRun
 
+from .coordination import ACTIVE, lease_expiry
 from .service import BATCH_END
-from .store import Fault
+from .store import Fault, lookup
 from .worker import BatchWorker, launch
 
 
 def recover(svc):
     now = time.time()
-    rows = svc.store.transact(lambda tx: tx.rows("batch", None))
+    rows = svc.store.transact(lambda tx: tx.rows("batch", None, state=(*ACTIVE, "queued")))
     seen = set()
     ready = []
     for b in rows:
         key = b["uid"]
         d = b["details"]
-        if b["state"] in BATCH_END:
-            continue
         if d.get("launch"):
             if d["lease_until"] > now:
                 continue
@@ -72,6 +71,8 @@ def recover(svc):
                 if latest["revision"] != b["revision"]:
                     return False
                 previous = tx.get("batch_execution", b["scope"], d["launch"])
+                if lease_expiry(latest, previous) > now:
+                    return False
                 tx.change("batch_execution", previous, state="expired", ended=now)
                 tx.change(
                     "batch",
@@ -84,7 +85,13 @@ def recover(svc):
                 )
                 return True
 
-            if not svc.store.transact(release):
+            if not svc.store.transact(
+                release,
+                preload=(
+                    lookup("batch", b["scope"], uid=key),
+                    lookup("batch_execution", b["scope"], uid=d["launch"]),
+                ),
+            ):
                 continue
         if d.get("due", 0) <= now:
             ready.append((b["scope"] in seen, b["created"], key))

@@ -239,10 +239,15 @@ records the tenancy and the managed Azure rollout.
 | Private evidence | The [hosted verifier](../../tests/verify_hosted.py) matched all nine native page hashes and all six distinct citation spans against the synthetic original. The classification and five fields each had a successful evidence read in the audit trail. The attempt count remained one. |
 | Still unverified | Connector delegation, concurrent remote MetaTables performance, input revocation, provider retention and deletion, hosted iframe transport and real scan accuracy. |
 
-The first submission took 63 seconds to acknowledge and its replay took 19.5
+On `di-v0.1.2`, the first submission took 63 seconds to acknowledge and its replay took 19.5
 seconds. The Job ran for about five minutes, including a 12-second completion.
 Each evidence request took 20 to 22 seconds. These are observations for one
 synthetic document. Investigate admission latency, evidence reads and remote
 metadata round trips before increasing the load.
 
-The initial store uses one optimistic commit guard and metadata scans for several listings and sweeps. Assess contention, provider latency, expiry and recovery with a representative hosted load before increasing batch capacity. The decoder's process and syscall limits are one layer of isolation. Qualify the deployment container's filesystem, outbound network and workload boundaries independently.
+[ADR 0004](../adr/0004-coordination-and-snapshots.md) groups scoped reads and
+keeps execution renewals separate from the shared business revision. Drain
+active workers before reverting to legacy lease recovery. The [MetaTables
+investigation](https://github.com/MainSequenceCorp/MetaTables/issues/203)
+includes the original per-request trace. Several listings and cleanup sweeps
+still scan metadata. Assess contention, provider latency, expiry and recovery with a representative hosted load before increasing batch capacity. The decoder's process and syscall limits are one layer of isolation. Qualify the deployment container's filesystem, outbound network and workload boundaries independently.

@@ -74,6 +74,27 @@ def test_migration_and_guarded_sdk_transactions(tmp_path, monkeypatch):
     assert repository.read(sa.select(GUARD.c.revision))[0]["revision"] == 3
     repository.transact(lambda tx: tx.remove("document", tx.get("document", "scope", key)))
     assert repository.transact(lambda tx: tx.rows("document", None)) == []
+    execution = repository.transact(
+        lambda tx: tx.add("batch_execution", "a", parent="batch", state="running")
+    )
+    token = execution["uid"]
+    repository.renew("a", "batch", token, 120)
+
+    def finish(tx):
+        assert not tx.rows("batch", "a", state=("queued", "running"))
+        row = tx.get("batch_execution", "a", token)
+        assert row["revision"] == 2
+        tx.change("batch_execution", row, state="finished")
+
+    repository.transact(
+        finish,
+        preload=(
+            store.lookup("batch", "a", state=("queued", "running")),
+            store.lookup("batch_execution", "a", uid=token),
+        ),
+    )
+    with pytest.raises(store.Conflict):
+        repository.renew("a", "batch", token, 120)
 
 
 def test_authorized_folders_and_host_allowlist():
@@ -198,3 +219,82 @@ def test_secret_must_match_environment(monkeypatch):
     assert read_setting("test", env) == {"grant": 1}
     with pytest.raises(store.Fault, match="settings_unavailable"):
         read_setting("test", str(uuid4()))
+
+
+def test_heartbeat_fences_stale_recovery_without_invalidating_business_snapshot(tmp_path):
+    repo = store.Store("org", "env", local_path=tmp_path / "lease.db")
+    row = repo.transact(lambda tx: tx.add("batch_execution", "a", parent="batch", state="running"))
+    token = row["uid"]
+    expiry = store.Unit(repo)
+    expiry.change("batch_execution", expiry.get("batch_execution", "a", token), state="expired")
+    business = store.Unit(repo)
+    assert not business.rows("document", "a")
+    repo.renew("a", "batch", token, 120)
+    with pytest.raises(store.Conflict):
+        repo.commit(expiry.revision, expiry.statements())
+    business.add("document", "a")
+    repo.commit(business.revision, business.statements())
+    assert repo.transact(lambda tx: tx.get("batch_execution", "a", token))["state"] == "running"
+    for scope, batch in (("other", "batch"), ("a", "different")):
+        with pytest.raises(store.Conflict):
+            repo.renew(scope, batch, token, 120)
+    repo.transact(
+        lambda tx: tx.change(
+            "batch_execution", tx.get("batch_execution", "a", token), state="finished"
+        )
+    )
+    with pytest.raises(store.Conflict):
+        repo.renew("a", "batch", token, 120)
+
+
+def test_scoped_snapshot_pages_and_stale_refill(tmp_path):
+    repo = store.Store("org", "env", local_path=tmp_path / "pages.db")
+    for start in range(0, 510, 30):
+        repo.transact(
+            lambda tx: [tx.add("document", "a", identity=i) for i in range(start, start + 30)]
+        )
+    tx = store.Unit(repo)
+    tx.prefetch(store.lookup("document", "a"), store.lookup("document", "b"))
+    rows = tx.rows("document", "a")
+    assert len(rows) == len({r["uid"] for r in rows}) == 510
+    assert not tx.rows("document", "b")
+    with pytest.raises(store.Fault, match="not_found"):
+        tx.get("document", "b", rows[0]["uid"])
+    repo.transact(lambda other: other.add("batch", "a"))
+    with pytest.raises(store.Conflict):
+        tx.rows("batch", "a")
+
+
+def test_grant_uid_only_cache_reloads_value_and_fails_closed(monkeypatch):
+    from types import SimpleNamespace
+
+    from pydantic import SecretStr
+
+    from src.document_intelligence.runtime import Secret, hosted_grants
+
+    secret = SimpleNamespace(
+        uid="grant",
+        name="DOCUMENT_INTELLIGENCE_GRANTS",
+        organization_environment_uid="env",
+        value=SecretStr('{"subject":1}'),
+    )
+    calls = []
+
+    def first(**kw):
+        calls.append("lookup")
+        return secret
+
+    def again(key, **kw):
+        calls.append(key)
+        return secret
+
+    monkeypatch.setattr(Secret, "get", first)
+    monkeypatch.setattr(Secret, "get_by_uid", again)
+    grants = hosted_grants("env")
+    assert grants() == {"subject": 1}
+    secret.value = SecretStr("{}")
+    assert grants() == {}
+    secret.name = "different"
+    with pytest.raises(store.Fault, match="settings_unavailable"):
+        grants()
+    assert calls == ["lookup", "grant", "grant"]

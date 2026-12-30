@@ -7,9 +7,10 @@ from . import engine
 from .access import CONFIG, audit, authorize, grants
 from .configuration import catalog_check, settings, transition
 from .contracts import BASE
+from .coordination import SLOTS, reserve_launch
 from .native_pdf import MAX_BYTES
 from .purchase import sha256
-from .store import Fault, canonical, fingerprint, require
+from .store import Fault, canonical, fingerprint, lookup, require
 
 TERMINAL = {"completed", "failed", "cancelled", "needs_review", "expired"}
 BATCH_END = {"completed", "partial", "failed", "cancelled"}
@@ -169,7 +170,7 @@ class Service:
 
         return self.store.transact(read)
 
-    def mutate(self, p, key, operation, body, fn):
+    def mutate(self, p, key, operation, body, fn, *, preload=(), first=None):
         require(key and len(key) <= 128, 422, "idempotency_key_required")
         request_hash = fingerprint(body)
 
@@ -196,9 +197,15 @@ class Service:
                 or result.get("uid")
                 or result.get("document_uid", ""),
             )
+            # Only the committing caller receives launch authority. The saved
+            # receipt excludes the token, even when the network response is lost.
+            batch_uid = result.get("batch_uid")
+            if self.job_uid and ("batch", batch_uid) in tx.new:
+                b = tx.get("batch", p.scope, batch_uid)
+                return dict(result, _reserved=reserve_launch(tx, self, b))
             return result
 
-        return self.store.transact(commit)
+        return self.store.transact(commit, preload=preload, first=first)
 
     def configure(self, p, collection, key, action, body, match, idem):
         p.allow("publish" if action in ("disable", "publish", "revoke") else "configure")
@@ -324,7 +331,11 @@ class Service:
         cfg = batch["details"]["settings"]
         d = version["details"]
         require(d["expires"] > time.time(), 410, "input_expired")
-        prior = tx.rows("extraction", p.scope, parent=version["uid"])
+        prior = (
+            []
+            if ("document_version", version["uid"]) in tx.new
+            else tx.rows("extraction", p.scope, parent=version["uid"])
+        )
         for run in reversed(prior):
             info = run["details"]
             if (
@@ -391,16 +402,34 @@ class Service:
                 422,
                 "artifacts_disabled",
             )
-        previous = self.replay(p, idem, "batch", spec)
+        require(idem and len(idem) <= 128, 422, "idempotency_key_required")
+        reads = (
+            lookup("operation", p.scope, identity=fingerprint(["batch", idem])),
+            lookup("policy_revision", CONFIG, identity=fingerprint(spec["policy"])),
+            lookup("profile_revision", CONFIG, state="published"),
+            lookup("binding_revision", CONFIG, state="published"),
+            SLOTS,
+        )
+
+        def preflight(tx):
+            previous = tx.find("operation", p.scope, ["batch", idem])
+            if previous:
+                require(
+                    previous["details"]["digest"] == fingerprint(spec), 409, "idempotency_conflict"
+                )
+                return previous["details"]["receipt"], None
+            settings(tx, p, spec)
+            return None, tx
+
+        previous, snapshot = self.store.transact(preflight, preload=reads)
         if previous:
             return previous
-        self.store.transact(lambda tx: settings(tx, p, spec))
         ref = self.vault.put(canonical(selector).encode())
 
         def create(tx):
             return batch_view(self.new_batch(tx, p, settings(tx, p, spec), ref))
 
-        return self.mutate(p, idem, "batch", spec, create)
+        return self.mutate(p, idem, "batch", spec, create, preload=reads, first=snapshot)
 
     def stage(self, p, meta, upload):
         src = meta["input"]
@@ -439,7 +468,11 @@ class Service:
 
     def register(self, tx, p, doc, meta, ref, count, cfg=None):
         ident = [doc["uid"], meta["source_revision"]]
-        previous = tx.find("document_version", p.scope, ident)
+        previous = (
+            None
+            if ("document", doc["uid"]) in tx.new
+            else tx.find("document_version", p.scope, ident)
+        )
         if previous:
             prev = previous["details"]
             require(
@@ -535,9 +568,16 @@ class Service:
             require(self.artifacts, 403, "artifacts_disabled")
             self.artifacts.authorize(p, key)
 
-    def original(self, p, version):
-        copy = self.store.transact(
+    def original(self, p, version, copy=None):
+        copy = copy or self.store.transact(
             lambda tx: tx.get("input_copy", p.scope, version["details"]["copy_uid"])
+        )
+        require(
+            copy["scope"] == p.scope
+            and copy["parent"] == version["uid"]
+            and copy["uid"] == version["details"]["copy_uid"],
+            409,
+            "input_mismatch",
         )
         d = copy["details"]
         require(d["expires"] > time.time() and d["ref"], 410, "input_expired")
@@ -561,13 +601,21 @@ class Service:
                 raise Fault(202, "result_pending")
             require(run["state"] != "expired", 410, "result_expired")
             require(run["details"].get("result_uid"), 404, "result_unavailable")
+            related = [
+                lookup("result", p.scope, uid=run["details"]["result_uid"]),
+                lookup("document_version", p.scope, uid=run["parent"]),
+            ]
+            if citation:
+                related.append(lookup("input_copy", p.scope, parent=run["parent"]))
+            tx.prefetch(*related)
             d = tx.get("result", p.scope, run["details"]["result_uid"])["details"]
             require(d["expires"] > time.time() and d["ref"], 410, "result_expired")
             v = tx.get("document_version", p.scope, run["parent"])
             audit(tx, p, role, key)
-            return d, v
+            copy = tx.get("input_copy", p.scope, v["details"]["copy_uid"]) if citation else None
+            return d, v, copy
 
-        d, v = self.store.transact(load)
+        d, v, copy = self.store.transact(load)
         self.authorize_source(p, v["details"].get("origin_artifact_uid"))
         data = self.vault.get(d["ref"])
         require(sha256(data) == d["digest"], 409, "result_digest_mismatch")
@@ -582,7 +630,7 @@ class Service:
             "result_mismatch",
         )
         if citation:
-            return engine.replay_evidence(self.original(p, v), payload, citation)
+            return engine.replay_evidence(self.original(p, v, copy), payload, citation)
         return payload
 
     def batch(self, tx, p, key, role="read"):
@@ -609,7 +657,14 @@ class Service:
                 ],
             )
 
-        return self.store.transact(read)
+        return self.store.transact(
+            read,
+            preload=(
+                lookup("batch", p.scope, uid=key),
+                lookup("batch_item", p.scope, parent=key),
+                lookup("batch_execution", p.scope, parent=key),
+            ),
+        )
 
     def cancel(self, p, key, batch, idem):
         self.store.transact(lambda tx: (self.batch if batch else self.run)(tx, p, key, "cancel"))

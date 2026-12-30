@@ -31,6 +31,8 @@ run ID, its own authorization and its own budget.
 
 An [Artifact batch](0003-batch-jobs-and-private-results.md) schedules many
 such runs. The one-call rule applies independently to each document.
+[ADR 0004](0004-coordination-and-snapshots.md) defines the durable dispatch
+and receipt checkpoints that prevent a metadata retry from repeating inference.
 
 ## Where a caller asks the LLM
 

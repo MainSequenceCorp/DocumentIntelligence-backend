@@ -13,44 +13,27 @@ from mainsequence.client.inference import InferenceExecutionError
 from mainsequence.client.utils import AuthError
 
 from . import engine
+from .access import CONFIG
 from .configuration import current
+from .coordination import LEASE, SLOTS, lease_expiry, reserve_launch
 from .native_pdf import MAX_BYTES
 from .purchase import ReviewRequired, sha256
 from .responses import Result
 from .service import BATCH_END, TERMINAL, batch_view, get_document
-from .store import Fault, canonical, fingerprint, require, uid
-
-LEASE = 120
+from .store import Fault, canonical, fingerprint, lookup, require, uid
 
 
-def launch(svc, key):
-    """Claim a capacity slot before the network boundary. Never guess a JobRun ID."""
+def launch(svc, key, scope=None):
+    """Claim a capacity slot before the network boundary."""
+    b, token = svc.store.transact(
+        lambda tx: reserve_launch(tx, svc, tx.get("batch", scope, key)),
+        preload=(lookup("batch", scope, uid=key), SLOTS),
+    )
+    return start_reserved(svc, b, token)
 
-    def reserve(tx):
-        b = tx.get("batch", None, key)
-        if b["state"] not in ("queued", "cancelling") or b["details"].get("launch"):
-            return b, None
-        if b["details"].get("due", 0) > time.time():
-            return b, None
-        busy = [x for x in tx.rows("batch", None) if x["details"].get("launch")]
-        if len(busy) >= 2:
-            return b, None
-        execution = tx.add(
-            "batch_execution", b["scope"], parent=key, state="starting", job_uid=svc.job_uid
-        )
-        b = tx.change(
-            "batch",
-            b,
-            state="starting",
-            launch=execution["uid"],
-            job_run_uid=None,
-            error_code=None,
-            lease_until=time.time() + LEASE,
-            epoch=b["details"]["epoch"] + 1,
-        )
-        return b, execution["uid"]
 
-    b, token = svc.store.transact(reserve)
+def start_reserved(svc, b, token):
+    key = b["uid"]
     if not token:
         return b
     try:
@@ -98,14 +81,24 @@ def launch(svc, key):
         tx.change("batch_execution", execution, state=status, job_run_uid=run_id)
         return tx.change("batch", batch, state=status, job_run_uid=run_id)
 
-    return svc.store.transact(confirm)
+    return svc.store.transact(
+        confirm,
+        preload=(
+            lookup("batch", b["scope"], uid=key),
+            lookup("batch_execution", b["scope"], uid=token),
+        ),
+    )
 
 
 def dispatch(svc, p, receipt):
     key = receipt["batch_uid"]
-    b = svc.store.transact(lambda tx: tx.get("batch", p.scope, key))
-    if svc.job_uid and b["state"] == "queued":
-        b = launch(svc, key)
+    reserved = receipt.pop("_reserved", None)
+    if reserved:
+        b = start_reserved(svc, *reserved)
+    elif svc.job_uid:
+        b = launch(svc, key, p.scope)
+    else:
+        b = svc.store.transact(lambda tx: tx.get("batch", p.scope, key))
     info = batch_view(b)
     if "run_uid" in receipt:
         return dict(
@@ -160,9 +153,20 @@ class BatchWorker:
             job_run_uid=self.job_run,
             launch=token,
             owner=self.owner,
+            execution_lease=True,
             epoch=d["epoch"] + 1,
             lease_until=time.time() + LEASE,
         )
+
+    def checkpoint(self, fn, *rows, policy=False):
+        reads = [
+            lookup("batch", self.scope, uid=self.key),
+            lookup("batch_execution", self.scope, uid=self.launch),
+            *rows,
+        ]
+        if policy:
+            reads.extend(lookup(kind, CONFIG, uid=key) for kind, key in self.revisions.items())
+        return self.svc.store.transact(fn, preload=reads)
 
     def fence(self, tx):
         b = tx.get("batch", self.scope, self.key)
@@ -170,7 +174,7 @@ class BatchWorker:
         require(
             d.get("owner") == self.owner
             and d["epoch"] == self.epoch
-            and d["lease_until"] > time.time(),
+            and lease_expiry(b, tx.get("batch_execution", self.scope, d["launch"])) > time.time(),
             409,
             "lease_lost",
         )
@@ -179,9 +183,7 @@ class BatchWorker:
     def heartbeat(self):
         while not self.stop.wait(30):
             try:
-                self.svc.store.transact(
-                    lambda tx: tx.change("batch", self.fence(tx), lease_until=time.time() + LEASE)
-                )
+                self.svc.store.renew(self.scope, self.key, self.launch, LEASE)
             except Exception:
                 self.stop.set()
 
@@ -198,7 +200,7 @@ class BatchWorker:
         d = b["details"]
         if d["total"] is not None or d.get("cancelled"):
             return
-        p = svc.store.transact(lambda tx: self.authorize(tx, self.fence(tx)))
+        p = self.checkpoint(lambda tx: self.authorize(tx, self.fence(tx)), policy=True)
         selector = json.loads(svc.vault.get(d["source_ref"]))
         coverage = "complete"
         if selector["kind"] == "manifest":
@@ -218,13 +220,19 @@ class BatchWorker:
                 coverage = "partial"
             candidates = list(seen.values())
             ref = svc.vault.put(canonical(candidates).encode())
-            svc.store.transact(
-                lambda tx: tx.change("batch", self.fence(tx), membership_ref=ref, coverage=coverage)
-            )
+
+            def freeze(tx):
+                batch = self.fence(tx)
+                principal = self.authorize(tx, batch)
+                tx.change("batch", batch, membership_ref=ref, coverage=coverage)
+                return principal
+
+            p = self.checkpoint(freeze, policy=True)
         for index, candidate in enumerate(candidates[d["discovered"] :], d["discovered"] + 1):
             if time.monotonic() > self.end or self.stop.is_set():
                 return
-            p = svc.store.transact(lambda tx: self.authorize(tx, self.fence(tx)))
+            if index > 1 or selector["kind"] == "manifest" or d.get("membership_ref"):
+                p = self.checkpoint(lambda tx: self.authorize(tx, self.fence(tx)), policy=True)
             try:
                 if "version_uid" in candidate:
                     meta = ref = count = None
@@ -271,15 +279,40 @@ class BatchWorker:
                 else:
                     v = tx.get("document_version", p.scope, candidate["version_uid"])
                 svc.attach_item(tx, p, v, batch, index)
+                if index == len(candidates):
+                    sealed = tx.change(
+                        "batch",
+                        batch,
+                        discovered=index,
+                        state="running",
+                        total=index,
+                        coverage=coverage,
+                    )
+                    return sealed, tx.rows("batch_item", self.scope, parent=self.key)
                 tx.change("batch", batch, discovered=index)
 
             try:
-                svc.store.transact(attach)
+                if meta:
+                    identity = [
+                        "discovered" if "discovered" in candidate else "external",
+                        meta["external_key"],
+                    ]
+                    source = lookup("document", p.scope, identity=fingerprint(identity))
+                else:
+                    source = lookup("document_version", p.scope, uid=candidate["version_uid"])
+                if index == len(candidates):
+                    return self.checkpoint(
+                        attach,
+                        source,
+                        lookup("batch_item", self.scope, parent=self.key),
+                        policy=True,
+                    )
+                self.checkpoint(attach, source, policy=True)
             except Fault as exc:
                 if exc.status >= 500 or exc.code in ("cancelled", "lease_lost"):
                     raise
                 self.failed_item(index, exc.code)
-        svc.store.transact(
+        self.checkpoint(
             lambda tx: tx.change(
                 "batch", self.fence(tx), state="running", total=len(candidates), coverage=coverage
             )
@@ -299,7 +332,7 @@ class BatchWorker:
             )
             tx.change("batch", b, discovered=index)
 
-        self.svc.store.transact(fail)
+        self.checkpoint(fail)
 
     def begin(self, tx, item_id):
         b = self.fence(tx)
@@ -374,7 +407,7 @@ class BatchWorker:
             reservation=reservation["uid"],
             request_digest=digest,
         )
-        return dict(attempt=attempt["uid"])
+        return dict(attempt=attempt["uid"], reservation=reservation["uid"])
 
     def finish(
         self,
@@ -475,7 +508,7 @@ class BatchWorker:
         tx.change("extraction", run, state=status, stage=code or status, **changes)
         return bool(sequence)
 
-    def process(self, item):
+    def process(self, item, *, close=False):
         svc = self.svc
         key = item["uid"]
         response = None
@@ -484,17 +517,40 @@ class BatchWorker:
         sent = preflight = False
         retry_after = 0
         candidate = None
+        saved = {}
+        version_id = item["details"]["version_uid"]
+        run_read = lookup("extraction", self.scope, uid=item["details"]["run_uid"])
+        item_read = lookup("batch_item", self.scope, uid=key)
+
+        def prepare(tx):
+            work = self.begin(tx, key)
+            if work:
+                copy = tx.get("input_copy", self.scope, work[2]["details"]["copy_uid"])
+                return *work, copy
+
         try:
-            work = svc.store.transact(lambda tx: self.begin(tx, key))
+            work = self.checkpoint(
+                prepare,
+                item_read,
+                run_read,
+                lookup("document_version", self.scope, uid=version_id),
+                lookup("input_copy", self.scope, parent=version_id),
+                policy=True,
+            )
             if not work:
                 return
-            p, run, version = work
-            raw = svc.original(p, version)
+            p, run, version, copy = work
+            raw = svc.original(p, version, copy)
             request, images = engine.prepare(raw, version["details"], run["details"]["settings"])
             request_hash = fingerprint(request)
             # Rendering can take seconds. Check the original delegation again at dispatch.
             svc.authorize_source(svc.owner(run), run["details"].get("origin_artifact_uid"))
-            saved = svc.store.transact(lambda tx: self.reserve(tx, run["uid"], request_hash))
+            saved = self.checkpoint(
+                lambda tx: self.reserve(tx, run["uid"], request_hash),
+                run_read,
+                lookup("budget_reservation", self.scope, parent=str(int(time.time() // 86400))),
+                policy=True,
+            )
             sent = True
             if saved.get("request_uid"):
                 request_uid = saved["request_uid"]
@@ -512,7 +568,8 @@ class BatchWorker:
                 latest = tx.get("extraction", self.scope, run["uid"])
                 tx.change("extraction", latest, request_uid=request_uid)
 
-            svc.store.transact(received)
+            if not saved.get("request_uid"):
+                self.checkpoint(received, run_read)
             if response.status in ("admitted", "dispatching"):
                 status, code = "waiting_provider", "request_pending"
             elif response.status != "completed":
@@ -574,8 +631,9 @@ class BatchWorker:
                     else ("failed", "processing_failed")
                 )
         usage = response.usage if response else {}
-        published = svc.store.transact(
-            lambda tx: self.finish(
+
+        def finalize(tx):
+            published = self.finish(
                 tx,
                 key,
                 status,
@@ -591,7 +649,20 @@ class BatchWorker:
                 if response and response.request_uid == request_uid
                 else None,
             )
-        )
+            return published, self.close(tx) if close else None
+
+        reads = [
+            run_read,
+            lookup("batch_item", self.scope, parent=self.key) if close else item_read,
+        ]
+        if saved:
+            reads.extend(
+                [
+                    lookup("attempt", self.scope, uid=saved["attempt"]),
+                    lookup("budget_reservation", self.scope, uid=saved["reservation"]),
+                ]
+            )
+        published, closed = self.checkpoint(finalize, *reads, policy=True)
 
         if candidate and not published:
             # After a confirmed nonpublication remove the private candidate now.
@@ -604,6 +675,8 @@ class BatchWorker:
                         "audit_event", self.scope, parent=key, action="purge", code="delete_failed"
                     )
                 )
+
+        return closed
 
     def close(self, tx, problem=None):
         b = self.fence(tx)
@@ -657,15 +730,26 @@ class BatchWorker:
                 409,
                 "invalid_launch",
             )
-        b = self.svc.store.transact(self.claim)
+        b = self.svc.store.transact(
+            self.claim,
+            preload=(
+                lookup("batch", None, uid=self.key),
+                lookup("batch_execution", None, uid=self.launch)
+                if self.launch
+                else lookup("batch", None),
+            ),
+        )
         self.scope = b["scope"]
+        self.launch = b["details"]["launch"]
+        self.revisions = b["details"]["settings"]["revision_uids"]
         self.epoch = b["details"]["epoch"]
         timer = Thread(target=self.heartbeat, daemon=True)
         timer.start()
         problem = None
         try:
+            sealed = None
             try:
-                self.discover(b)
+                sealed = self.discover(b)
             except Fault as exc:
                 if exc.code == "lease_lost":
                     raise
@@ -673,11 +757,12 @@ class BatchWorker:
                     problem = exc.code
             except Exception:
                 problem = "discovery_failed"
-            b = self.svc.store.transact(self.fence)
+            members = lookup("batch_item", self.scope, parent=self.key)
+            b, items = sealed or self.checkpoint(
+                lambda tx: (self.fence(tx), tx.rows("batch_item", self.scope, parent=self.key)),
+                members,
+            )
             if b["details"]["total"] is not None or b["details"].get("cancelled") or problem:
-                items = self.svc.store.transact(
-                    lambda tx: tx.rows("batch_item", self.scope, parent=self.key)
-                )
 
                 def process(item):
                     if (
@@ -686,7 +771,7 @@ class BatchWorker:
                         and time.monotonic() < self.end
                     ):
                         if problem:
-                            self.svc.store.transact(
+                            self.checkpoint(
                                 lambda tx: self.finish(
                                     tx,
                                     item["uid"],
@@ -701,11 +786,16 @@ class BatchWorker:
                                 )
                             )
                         else:
-                            self.process(item)
+                            return self.process(item, close=len(items) == 1)
 
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    list(pool.map(process, items))
-            return self.svc.store.transact(lambda tx: self.close(tx, problem))
+                if len(items) == 1:
+                    closed = process(items[0])
+                    if closed:
+                        return closed
+                else:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        list(pool.map(process, items))
+            return self.checkpoint(lambda tx: self.close(tx, problem), members)
         finally:
             self.stop.set()
             timer.join()

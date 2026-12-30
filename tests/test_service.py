@@ -1170,3 +1170,93 @@ def test_interrupted_folder_keeps_successes_and_reports_partial_coverage(stack):
     assert s.client.get(published["result_url"]).status_code == 200
     assert s.client.get(receipt["results_url"], headers=headers(user=OTHER)).status_code == 404
     assert len(s.calls) == 1
+
+
+def test_one_pdf_hosted_call_budget(stack, monkeypatch):
+    s = stack
+    artifact, remote = str(uuid4()), str(uuid4())
+    launches = []
+    s.svc.artifacts = SimpleNamespace(
+        allowed=lambda *a: None,
+        authorize=lambda *a: None,
+        browse=lambda *a: [artifact],
+        read=lambda *a: PDF,
+    )
+
+    def launch(**kw):
+        launches.append(kw["command_args"])
+        return dict(job_run_uid=remote)
+
+    s.svc.job_uid = str(uuid4())
+    s.svc.launcher = launch
+    body = dict(
+        SPEC,
+        source=dict(
+            kind="artifact_prefix", prefix="incoming/", recursive=False, bucket_uid=str(uuid4())
+        ),
+    )
+    # Count the same outer operations as execute_operation and execute_transaction.
+    calls = []
+
+    def count(method):
+        original = getattr(s.svc.store, method)
+
+        def counted(*args, **kwargs):
+            calls.append(method)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(s.svc.store, method, counted)
+
+    count("read")
+    count("write")
+
+    def submit():
+        response = s.post("batches/", body, **{"Idempotency-Key": "performance"})
+        assert response.status_code == 202, response.text
+        return response.json()
+
+    receipt = submit()
+    assert receipt["job_run_uid"] == remote
+    assert calls == ["read", "write", "read", "write"]
+    calls.clear()
+    assert submit() == receipt
+    assert calls == ["read", "read"] and len(launches) == 1
+    calls.clear()
+    result = BatchWorker(s.svc, receipt["batch_uid"], launches[0][-1], remote).execute()
+    assert result["status"] == "completed" and len(s.calls) == 1
+    assert len(calls) <= 15, calls
+    calls.clear()
+    assert s.client.get(receipt["status_url"]).json()["finished"] == 1
+    (record,) = s.client.get(receipt["results_url"]).json()["items"]
+    assert calls == ["read", "read"]
+    calls.clear()
+    payload = s.client.get(record["result_url"]).json()
+    assert len(calls) <= 3
+    calls.clear()
+    cid = payload["segments"][0]["fields"]["total"]["citations"][0]["citation_uid"]
+    url = BASE + "extractions/" + record["run_uid"] + "/evidence/" + cid + "/"
+    assert s.client.get(url).text == "Total: 907.20"
+    assert len(calls) <= 3 and len(s.calls) == 1
+
+
+def test_stale_admission_rechecks_policy_without_restaging(stack, monkeypatch):
+    s = stack
+    version = upload(s).json()["version_uid"]
+    staged = []
+    original = s.svc.vault.put
+
+    def stage(data):
+        staged.append(original(data))
+
+        def revoke(tx):
+            policy = tx.get("policy_revision", None, s.ids["policies"])
+            tx.change("policy_revision", policy, state="revoked")
+
+        s.svc.store.transact(revoke)
+        return staged[0]
+
+    monkeypatch.setattr(s.svc.vault, "put", stage)
+    body = dict(SPEC, source=dict(kind="manifest", items=[dict(version_uid=version)]))
+    response = s.post("batches/", body)
+    assert response.status_code == 409 and len(staged) == 1
+    assert len(s.svc.store.transact(lambda tx: tx.rows("batch", None))) == 1

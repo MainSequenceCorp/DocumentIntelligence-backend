@@ -4,7 +4,7 @@ from mainsequence.client.client import MainSequenceClient
 
 from .access import CONFIG, audit
 from .contracts import CONFIGS, KINDS
-from .store import fingerprint, require
+from .store import fingerprint, lookup, require
 
 
 def public_config(row):
@@ -80,6 +80,7 @@ def current(tx, p, cfg):
     require(p.permits_policy(cfg["policy_ref"]), 403, "policy_denied")
     if cfg["preview"]:
         p.allow("preview")
+    tx.prefetch(*(lookup(kind, CONFIG, uid=key) for kind, key in cfg["revision_uids"].items()))
     for kind, key in cfg["revision_uids"].items():
         require(tx.get(kind, CONFIG, key)["state"] != "revoked", 403, "revision_revoked")
 

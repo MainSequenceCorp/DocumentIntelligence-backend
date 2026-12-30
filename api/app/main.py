@@ -38,7 +38,7 @@ from src.document_intelligence.service import (
     run_view,
     version_view,
 )
-from src.document_intelligence.store import Fault, require
+from src.document_intelligence.store import Fault, lookup, require
 from src.document_intelligence.worker import dispatch
 
 
@@ -378,7 +378,13 @@ def items(
         rows.sort(key=lambda r: r["details"]["sequence" if listing == "results" else "ordinal"])
         return page([r for r in rows if not state or r["state"] == state], item_view)
 
-    return svc.store.transact(read)
+    return svc.store.transact(
+        read,
+        preload=(
+            lookup("batch", p.scope, uid=str(batch)),
+            lookup("batch_item", p.scope, parent=str(batch)),
+        ),
+    )
 
 
 @router.post("/batches/{batch}/cancel/", response_model=view.Batch)

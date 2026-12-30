@@ -569,7 +569,9 @@ record holds only the metadata needed to locate, verify and retire that payload.
 The table below describes logical records. The first migration uses one
 physical table per record with shared tenant, scope, identity, parent, state,
 revision and timestamp columns. `details` carries versioned operational
-metadata. A sixteenth internal singleton fences concurrent commits. The
+metadata. A sixteenth internal singleton fences business commits. The
+[coordination decision](0004-coordination-and-snapshots.md) groups reads by
+checkpoint and renews each lease on its own execution row. The
 Alembic version registry is separate. The implementation uses guarded
 transactions for relationships, daily call slots for budget reservations
 and application filtering for due times. Further indexes and monetary limits

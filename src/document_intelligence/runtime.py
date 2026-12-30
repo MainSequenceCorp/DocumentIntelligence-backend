@@ -2,7 +2,7 @@
 
 import json
 import os
-from functools import lru_cache, partial
+from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
@@ -26,6 +26,34 @@ def read_setting(name, environment=None):
         raise Fault(503, "settings_unavailable") from None
 
 
+def hosted_grants(environment):
+    """Reuse only the identifier. Fetch and verify the current value on every check."""
+    name = "DOCUMENT_INTELLIGENCE_GRANTS"
+    secret_uid = None
+
+    def read():
+        nonlocal secret_uid
+        try:
+            key = secret_uid
+            secret = (
+                Secret.get_by_uid(key, timeout=10) if key else Secret.get(name=name, timeout=10)
+            )
+            require(
+                secret.name == name
+                and secret.organization_environment_uid == environment
+                and (not key or secret.uid == key),
+                503,
+                "grant_mismatch",
+            )
+            secret_uid = secret.uid
+            return json.loads(secret.value.get_secret_value())
+        except Exception:
+            secret_uid = None
+            raise Fault(503, "settings_unavailable") from None
+
+    return read
+
+
 @lru_cache
 def configured():
     try:
@@ -36,9 +64,7 @@ def configured():
         org = str(UUID(options["DI_ORGANIZATION_UID"]))
         env = str(UUID(options["DI_ENVIRONMENT_UID"]))
         job = options.get("DI_JOB_UID")
-        permissions = (
-            partial(read_setting, "DOCUMENT_INTELLIGENCE_GRANTS", env) if hosted else grants
-        )
+        permissions = hosted_grants(env) if hosted else grants
         if local:
             require(
                 not os.getenv("JOB_RUN_UID")

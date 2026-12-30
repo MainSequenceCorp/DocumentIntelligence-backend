@@ -240,11 +240,51 @@ records the tenancy and the managed Azure rollout.
 | Hosted validation stop, 2026-12-30 | On `di-v0.1.3` the same synthetic source returned a JobRun ID in 22.5 seconds and replayed in 7.4 seconds. The Job made one inference. Unrequested line fields triggered `field_invalid` and no result was published. There were 4 admission and 17 worker data requests, 1 runtime-context request and no conflicts. Exclude this incomplete run from the successful extraction comparison. |
 | Still unverified | Connector delegation, concurrent remote MetaTables performance, input revocation, provider retention and deletion, hosted iframe transport and real scan accuracy. |
 
-On `di-v0.1.2`, the first submission took 63 seconds to acknowledge and its replay took 19.5
-seconds. The Job ran for about five minutes, including a 12-second completion.
-Each evidence request took 20 to 22 seconds. These are observations for one
-synthetic document. Investigate admission latency, evidence reads and remote
-metadata round trips before increasing the load.
+### Successful hosted runs on 30 December 2026
+
+The final release `di-v0.1.4` (`65eacff`) ran on the same nine-page synthetic
+Artifact in a fresh verification partition with the same model, five selected
+fields and one-call limit. The only provider request in that Job used the new
+[selection-specific response schema](../adr/0002-one-pass-visual-extraction.md#pin-the-response-schema-to-the-selected-fields).
+The result was fresh. The verifier matched all nine page hashes, five values
+and six private evidence spans against the source. Both result reads and all
+six evidence reads were audited. The single result row contained operational
+metadata and a private reference. The encrypted Artifact was 3,271 bytes.
+After verification the synthetic policy was disabled, the caller grant was
+cleared, all five temporary bindings were removed and the API returned 403.
+
+| Same successful workflow | di-v0.1.2 | di-v0.1.4 |
+| --- | ---: | ---: |
+| Client to 202 with JobRun ID | 63.0 s | 24.7 s |
+| Replay with same key | 19.5 s | 6.1 s |
+| Job wall time | 303.34 s | 114.28 s |
+| Model request | 12.05 s | 9.20 s |
+| Admission data calls | 27 | 4 |
+| Worker data calls including renewals | 131 | 17 |
+| Runtime-context calls | 5 | 1 |
+| Total core MetaTables requests | 163 | 22 |
+| Core database statements | 716 | 127 |
+| Guard conflicts | 4 | 0 |
+| Data calls per evidence read | 8 | 3 |
+| Median evidence time at the API | 21.13 s | 12.26 s |
+| All MetaTables requests including replay, monitoring and verification | 313 | 59 |
+| All database statements on that path | 1,336 | 297 |
+
+The new trace has 10 core reads and 11 transactions, including two independent
+lease renewals. Outside the core flow, replay used two reads, five monitor
+polls used five reads, the readback checks used twelve calls and six citation
+checks used eighteen calls. The earlier run needed eight monitor polls.
+Both totals exclude operator queries, setup, cleanup and unrelated scheduled Jobs.
+
+The four admission data calls took 11.04 s. Private selector storage took
+5.25 s, Job lookup and launch 4.14 s, and grant verification 2.16 s. The
+remaining 2.11 s includes transport and local work. During the Job, foreground
+MetaTables data requests took 35.57 s, storage and Artifacts 29.94 s,
+settings and grants 22.61 s, and inference 9.20 s. The remaining 16.97 s
+includes startup, runtime context, local work and finalization. Two renewals
+overlapped the foreground work. Job execution also overlapped admission.
+Each release has one successful observation. See the [sanitized follow-up
+trace](https://github.com/MainSequenceCorp/MetaTables/issues/203#issuecomment-8227966557).
 
 [ADR 0004](../adr/0004-coordination-and-snapshots.md) groups scoped reads and
 keeps execution renewals separate from the shared business revision. Drain

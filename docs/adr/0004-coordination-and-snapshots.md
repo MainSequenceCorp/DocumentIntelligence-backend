@@ -89,7 +89,9 @@ worker before timed renewals, one each for progress and results listing, and
 at most three per audited result or evidence request. Count renewals and runtime
 context separately in hosted traces. [Platform tests](../../tests/test_platform.py)
 exercise the compiled statements, a stale expiry, scope checks, pagination
-and grant changes. See [hosted measurements](../operations/README.md#verification-boundary).
+and grant changes. The [successful hosted rerun](../operations/README.md#successful-hosted-runs-on-30-december-2026)
+met these budgets with 4 admission requests, 15 foreground worker requests,
+2 renewals and 1 runtime-context request. No guard conflicted.
 
 The shared business guard can still serialize unrelated writers. Large catalogs,
 daily reservations, long histories and cleanup scans can require multiple pages.

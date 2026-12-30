@@ -26,13 +26,15 @@ traffic. Confirm one inference, all five expected values and all nine page hashe
 [Service issue 1](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/issues/1)
 was closed against the local fixture criteria. Use the [versioned HTTP contract](contracts/README.md)
 and [operator guide](operations/README.md) for the current implementation.
+The [successful hosted comparison](operations/README.md#successful-hosted-runs-on-30-december-2026)
+measured 22 core requests on `di-v0.1.4`, down from 163 on `di-v0.1.2`.
 The sections below retain the broader qualification and adoption plan.
 
 | Area | Implemented and exercised | Still to qualify |
 | --- | --- | --- |
 | HTTP | Authenticated v1 intake, scope isolation, exact version history, historical manifests, receipt recovery before restaging, cancellation and scoped reads. | Hosted caller assertions and real owner delegations. |
 | Extraction | One live native PDF call through the service, five values and six citations. Synthetic tests cover mixed documents, inspection, German scan crops and repeated lines. | Live provider support for each mode, representative accuracy, regional handling and deletion. |
-| Batches | The hosted Artifact submission and its replay returned one batch and one JobRun. An offline 80-item test produced 79 published results and one denied item. | Track admission and replay against the 63-second and 19.5-second baseline. Measure larger workloads and validate snapshot revocation. |
+| Batches | The hosted Artifact submission and its replay returned one batch and one JobRun. An offline 80-item test produced 79 published results and one denied item. | Track the 24.7-second admission and 6.1-second replay. Measure grant retrieval, private storage and the [remaining per-call latency](https://github.com/MainSequenceCorp/MetaTables/issues/203#issuecomment-8227966557). Measure larger workloads and validate snapshot revocation. |
 | Persistence | The migration Job applied Alembic 0001. Real MetaTables rejected a stale guard. Offline tests enforce the [request budgets](adr/0004-coordination-and-snapshots.md#verification-and-limits). The hosted result row held a reference and metadata pointing to an encrypted Artifact. | Remote contention, private Bucket lifecycle, production scale, pricing and inference retention. |
 | Administration | Command Center transport, configuration revisions and preview, progress, operations and private evidence. Local browser verified the stored page-nine total. | Hosted delegation, navigation, browser role matrix and release validation. |
 | Consumer | Local Drive adapter verified the same HTTP flow with synthetic data and a substitute release transport. | Per-installation workload grant, approved policy and deployed cross-release verification. No other repository was changed. |

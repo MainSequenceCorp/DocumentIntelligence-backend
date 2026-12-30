@@ -17,6 +17,7 @@ from mainsequence.client import InferenceClient, inference_image_part, inference
 from pydantic import ValidationError
 
 from .contracts import LINES
+from .native_pdf import MAX_BYTES
 from .purchase import ClosedModel, ReviewRequired, citation, sha256, validate_value
 from .store import Fault, require
 
@@ -415,8 +416,11 @@ def parse_response(response, run, version, raw, images):
     )
 
 
-def replay_evidence(raw, payload, citation_uid):
+def replay_many(raw, payload, keys, *, limit=MAX_BYTES):
+    """Resolve all requested citations against a single verified input and result."""
     require(sha256(raw) == payload["content_sha256"], 409, "input_digest_mismatch")
+    wanted = set(keys)
+    found = {}
     for segment in payload["segments"]:
         items = [
             segment,
@@ -425,18 +429,45 @@ def replay_evidence(raw, payload, citation_uid):
         ]
         for item in items:
             for c in item["citations"]:
-                if c["citation_uid"] != citation_uid:
-                    continue
-                i = c["page"] - 1
-                info = payload["provenance"]["pages"][i]
-                if c["bbox"] is None:
-                    text = decode(raw, "text")["texts"][i]
-                    require(sha256(text.encode()) == info["text_sha256"], 409, "text_changed")
-                    return "text/plain", text[c["start"] : c["end"]].encode()
-                if info["image_sha256"]:
-                    image = base64.b64decode(decode(raw, "images")["images"][i])
-                    require(sha256(image) == info["image_sha256"], 409, "image_changed")
-                crop = decode(raw, "crop", page=i + 1, bbox=c["bbox"])
-                require(crop["renders"][str(i + 1)] == info["render"], 409, "render_changed")
-                return "image/png", base64.b64decode(crop["images"][0])
-    raise Fault(404, "not_found")
+                if c["citation_uid"] in wanted:
+                    found[c["citation_uid"]] = c
+    require(found.keys() == wanted, 404, "not_found")
+    require(sum(c["bbox"] is not None for c in found.values()) <= 8, 413, "too_many_crops")
+    texts = images = None
+    outputs = []
+    size = 0
+    for key in keys:
+        c = found[key]
+        i = c["page"] - 1
+        info = payload["provenance"]["pages"][i]
+        if c["bbox"] is None:
+            if texts is None:
+                texts = decode(raw, "text")["texts"]
+            text = texts[i]
+            require(sha256(text.encode()) == info["text_sha256"], 409, "text_changed")
+            require(0 <= c["start"] < c["end"] <= len(text), 409, "text_changed")
+            data = text[c["start"] : c["end"]]
+            media = "text/plain"
+            size += len(data.encode())
+        else:
+            if info["image_sha256"]:
+                if images is None:
+                    images = decode(raw, "images")["images"]
+                require(
+                    sha256(base64.b64decode(images[i])) == info["image_sha256"],
+                    409,
+                    "image_changed",
+                )
+            crop = decode(raw, "crop", page=i + 1, bbox=c["bbox"])
+            require(crop["renders"][str(i + 1)] == info["render"], 409, "render_changed")
+            data = crop["images"][0]
+            media = "image/png"
+            size += len(data)
+        require(limit is None or size <= limit, 413, "evidence_too_large")
+        outputs.append((media, data))
+    return outputs
+
+
+def replay_evidence(raw, payload, citation_uid):
+    ((media, data),) = replay_many(raw, payload, [citation_uid], limit=None)
+    return media, data.encode() if media == "text/plain" else base64.b64decode(data)

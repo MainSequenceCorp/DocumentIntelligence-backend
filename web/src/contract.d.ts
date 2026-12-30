@@ -228,6 +228,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/document-intelligence/v1/extractions/{run}/evidence/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Evidence Batch */
+        post: operations["evidence_batch_api_document_intelligence_v1_extractions__run__evidence__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/document-intelligence/v1/extractions/{run}/evidence/{citation}/": {
         parameters: {
             query?: never;
@@ -700,6 +717,16 @@ export interface components {
         Edit: {
             /** Config */
             config: components["schemas"]["BindingConfig"] | components["schemas"]["ProfileConfig"] | components["schemas"]["PolicyConfig"];
+        };
+        /** EvidenceBatch */
+        EvidenceBatch: {
+            /** Items */
+            items: (components["schemas"]["TextEvidence"] | components["schemas"]["VisualEvidence"])[];
+        };
+        /** EvidenceRequest */
+        EvidenceRequest: {
+            /** Citation Uids */
+            citation_uids: string[];
         };
         /** Fact */
         Fact: {
@@ -1187,6 +1214,21 @@ export interface components {
             /** Unresolved */
             unresolved: number;
         };
+        /** TextEvidence */
+        TextEvidence: {
+            /**
+             * Citation Uid
+             * Format: uuid
+             */
+            citation_uid: string;
+            /**
+             * Media Type
+             * @constant
+             */
+            media_type: "text/plain";
+            /** Text */
+            text: string;
+        };
         /** VersionItem */
         VersionItem: {
             /**
@@ -1194,6 +1236,21 @@ export interface components {
              * Format: uuid
              */
             version_uid: string;
+        };
+        /** VisualEvidence */
+        VisualEvidence: {
+            /**
+             * Citation Uid
+             * Format: uuid
+             */
+            citation_uid: string;
+            /**
+             * Media Type
+             * @constant
+             */
+            media_type: "image/png";
+            /** Png Base64 */
+            png_base64: string;
         };
     };
     responses: never;
@@ -3063,6 +3120,133 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunStatus"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
+                };
+            };
+        };
+    };
+    evidence_batch_api_document_intelligence_v1_extractions__run__evidence__post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-DI-Installation-UID"?: string | null;
+            };
+            path: {
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvidenceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceBatch"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"];
                 };
             };
             /** @description Forbidden */

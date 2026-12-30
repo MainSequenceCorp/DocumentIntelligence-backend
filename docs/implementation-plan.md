@@ -18,7 +18,7 @@ retrieve completed results through the API while the batch is running.
 [ADR 0004](adr/0004-coordination-and-snapshots.md) groups scoped reads, commits
 launch reservations with intake and isolates execution heartbeats. For each
 release compare the same fresh synthetic PDF, replay, Job, private result and
-six evidence reads. Separate data operations, runtime context and diagnostic
+six verified citations. Separate data operations, runtime context and diagnostic
 traffic. Confirm one inference, all five expected values and all nine page hashes.
 
 ## Implementation status
@@ -28,15 +28,41 @@ was closed against the local fixture criteria. Use the [versioned HTTP contract]
 and [operator guide](operations/README.md) for the current implementation.
 The [successful hosted comparison](operations/README.md#successful-hosted-runs-on-30-december-2026)
 measured 22 core requests on `di-v0.1.4`, down from 163 on `di-v0.1.2`.
-The sections below retain the broader qualification and adoption plan.
+[ADR 0005](adr/0005-extraction-call-budget.md) is implemented locally. The
+offline fixture used **N + 7 foreground MetaTables calls** for N fresh
+buffered PDFs. It measured 8 calls for one, 87 for 80 and 1,007 for 1,000.
+Every size used three reads, four fixed writes and one publication per
+verified private result. The hosted comparison includes runtime context
+and renewals.
+
+### Local acceptance for HTTP v1
+
+The service implementation through [ADR 0005](adr/0005-extraction-call-budget.md)
+passed **129 offline tests** on Python 3.13.14 with Main Sequence 9.0.58
+and MetaTables 0.1.100. The current build is local. Hosted results below
+refer to earlier releases. The remaining rollout checks require authorized
+platform identities and provider access.
+
+| Acceptance case | Local evidence |
+| --- | --- |
+| Independent clients | Personal upload and installation-scoped Artifact submissions of one rotated German invoice produced the same total with private citations. Cross-client status, result and evidence requests failed. |
+| Batch discovery | The 80-member recursive test covered paginated subfolders, a duplicate, a folder marker, a denied branch and a replacement during capture. It published 79 results, rejected the replacement and reported partial coverage. Only distinct Artifact IDs count toward 1,000. |
+| Durable progress | Capture resumed from a saved offset after a time slice. Crash tests cover both sides of registration and publication, lost upload acknowledgments, held unknown attempts and reuse of verified private results. A full scheduler queue required one read. |
+| Call counts | [Per-file timing](adr/0005-extraction-call-budget.md#local-timing-on-metatables-01100) measured 87 data calls for 80 inputs and 1,016 for 1,000 including four renewals and five refresh reads. The foreground budget is unchanged. |
+| Observers | At 1,000 items one progress query and five listing queries returned all publications. A 25-run dashboard page and the scoped operations summary each used one read. |
+| Contract and site | The OpenAPI export, TypeScript drift check, theme audit and Vite build passed. Local browser checks verified the page-nine citation, role-specific controls and a stale edit from a second tab. |
+
+The sections below document the acceptance criteria for future changes.
+Keep the [hosted qualification](operations/README.md#verification-boundary)
+and consumer pilots separate from this local record.
 
 | Area | Implemented and exercised | Still to qualify |
 | --- | --- | --- |
 | HTTP | Authenticated v1 intake, scope isolation, exact version history, historical manifests, receipt recovery before restaging, cancellation and scoped reads. | Hosted caller assertions and real owner delegations. |
 | Extraction | One live native PDF call through the service, five values and six citations. Synthetic tests cover mixed documents, inspection, German scan crops and repeated lines. | Live provider support for each mode, representative accuracy, regional handling and deletion. |
-| Batches | The hosted Artifact submission and its replay returned one batch and one JobRun. An offline 80-item test produced 79 published results and one denied item. | Track the 24.7-second admission and 6.1-second replay. Measure grant retrieval, private storage and the [remaining per-call latency](https://github.com/MainSequenceCorp/MetaTables/issues/203#issuecomment-8227966557). Measure larger workloads and validate snapshot revocation. |
-| Persistence | The migration Job applied Alembic 0001. Real MetaTables rejected a stale guard. Offline tests enforce the [request budgets](adr/0004-coordination-and-snapshots.md#verification-and-limits). The hosted result row held a reference and metadata pointing to an encrypted Artifact. | Remote contention, private Bucket lifecycle, production scale, pricing and inference retention. |
-| Administration | Command Center transport, configuration revisions and preview, progress, operations and private evidence. Local browser verified the stored page-nine total. | Hosted delegation, navigation, browser role matrix and release validation. |
+| Batches | The hosted Artifact submission and its replay returned one batch and one JobRun. The offline nested prefix test isolated one replaced file and continued past a denied branch. | Track the 24.7-second admission and 6.1-second replay. Measure grant retrieval, private storage and the [remaining per-call latency](https://github.com/MainSequenceCorp/MetaTables/issues/203#issuecomment-8227966557). Measure larger workloads and validate snapshot revocation. |
+| Persistence | The migration Job applied Alembic 0001. Real MetaTables rejected a stale guard. Offline tests enforce the [request budgets](adr/0005-extraction-call-budget.md#decision-and-local-budget). The hosted result row held a reference and metadata pointing to an encrypted Artifact. | Remote contention, private Bucket lifecycle, production scale, pricing and inference retention. |
+| Administration | Command Center transport, configuration revisions and preview, progress, operations and private evidence. Local browser verified role boundaries, conflicting edits and the stored page-nine total. | Hosted delegation, navigation, browser role matrix and release validation. |
 | Consumer | Local Drive adapter verified the same HTTP flow with synthetic data and a substitute release transport. | Per-installation workload grant, approved policy and deployed cross-release verification. No other repository was changed. |
 
 ## What independence means
@@ -108,8 +134,7 @@ image-only PDF separately. Verify all pages, recorded descriptors, citations,
 usage and deletion. Check the image route independently. A local CLI success
 cannot establish workload authorization or deployment readiness.
 
-Start with a synthetic test suite in `tests/integration/` and a capability report
-in `docs/operations/`. Record the commit, SDK versions, CodeRepositoryBranch,
+Use the [synthetic test suite](../tests/) and the [capability report](operations/README.md). Record the commit, SDK versions, CodeRepositoryBranch,
 Environment, workload, observed limits and each pass, failure or untested case.
 Keep local substitutes available for development. Expose a capability only after
 the corresponding checks pass in the target Environment.
@@ -143,17 +168,16 @@ polling, cancellation, result, citation and configuration operations. Specify
 opaque cursors, `Idempotency-Key` on mutations, `If-Match` on draft changes and
 transitions, safe errors and retry guidance.
 
-Resolve these gaps with executable examples before freezing v1.
+The [v1 examples](contracts/README.md) and [HTTP tests](../tests/test_service.py) cover these contract decisions.
 
-- Define how a client selects header and line fields, what omission means and
-  how a published profile advertises its schema. Always return classification,
-  warnings, provenance and supporting citations where available.
-- Specify when a duplicate revision can return the original run, how a client
-  recovers an expired receipt and what `needs_review` returns without a safe
-  result. Distinguish pending, expired and forbidden content.
-- Specify the authorized, content-free run listing, usage and cleanup views
-  needed by operators. The ADR describes the screens but only defines individual
-  run reads. Keep operations permissions separate from evidence access.
+- Use `capabilities/` to resolve the published profile and selected header or
+  line fields. Omit unknown values and surface review warnings. Classification,
+  provenance and verified evidence travel in the private result.
+- Return the original implicit run for an identical version and selection.
+  Reconcile an expired operation receipt through the exact source revision.
+  An unsafe response may end in `needs_review` without a published result.
+- Scope history to the caller's current purposes. Operators can read aggregate
+  usage and cleanup counters independently of private result and evidence roles.
 
 **Exit test** — An independent HTTP client can complete the demonstration against
 a contract fixture. Unknown fields, arbitrary URLs, paths, prompts, credentials
@@ -162,7 +186,7 @@ and unsupported profile selections fail before dispatch.
 ### 3. Build the durable API and configuration
 
 Use the [ADR package layout](adr/0001-document-intelligence.md#3-repository-layout).
-Keep `api/app/routes/` and `jobs/` thin. Both call the same application operations.
+Keep `api/app/main.py` and `jobs/` thin. Both call the same application operations.
 Keep domain logic independent of FastAPI, storage and provider clients.
 
 1. Add private service-owned MetaTables and additive migrations for the
@@ -200,7 +224,7 @@ even when the bytes match.
 
 ### 4. Prove unattended execution with fake providers
 
-Implement claim, renew, dispatch, poll, reconcile and expire in `workers/`.
+Use [the worker](../src/document_intelligence/worker.py) and [maintenance](../src/document_intelligence/maintenance.py) for claim, renewal, dispatch, polling, reconciliation and expiry.
 Use the committed extraction row as the queue. Enforce the
 [run transitions](adr/0001-document-intelligence.md#8-failures-retries-and-retention)
 with conditional writes and increasing lease epochs. Recheck grants, revocation,
@@ -327,7 +351,7 @@ for the read-only synthetic acceptance test.
 | Untrusted input, citations and inspection | `tests/test_native_pdf.py` and `tests/test_service.py` | 3, 5 |
 | Provider control, replay and crash recovery | `tests/test_service.py` | 3–5 |
 | Migration, scoped transactions and rollback | `tests/test_platform.py` | 1, 3 |
-| Cleanup and administration | Service tests plus manual local browser verification. Full browser role matrix pending. | 6 |
+| Cleanup and administration | Service tests, local browser role checks and conflicting edits. Hosted delegation and live deletion remain unverified. | 6 |
 | Source continuity | GoogleConnector traversal and permission tests | 7 |
 | Duplicate and review boundaries | GoogleConnector and Finance admission tests | 7 |
 | Banking compatibility | Banking and Finance statement and transfer tests | Future |

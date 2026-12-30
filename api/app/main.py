@@ -1,6 +1,5 @@
 """Main Sequence authenticated HTTP interface. The API never waits for a model."""
 
-import time
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -23,6 +22,7 @@ from src.document_intelligence.contracts import (
     Document,
     Draft,
     Edit,
+    EvidenceRequest,
     RunRequest,
     Version,
 )
@@ -38,7 +38,14 @@ from src.document_intelligence.service import (
     run_view,
     version_view,
 )
-from src.document_intelligence.store import Fault, lookup, require
+from src.document_intelligence.store import (
+    Fault,
+    HistoryWindow,
+    ItemWindow,
+    fingerprint,
+    lookup,
+    require,
+)
 from src.document_intelligence.worker import dispatch
 
 
@@ -93,6 +100,28 @@ class Page:
     def __init__(self, limit: Annotated[int, Query(ge=1, le=200)] = 50, cursor: UUID | None = None):
         self.limit = limit
         self.cursor = str(cursor) if cursor else None
+
+    def history(self, svc, kind, scope, view, *, purposes=None, document=None, **filters):
+        window = HistoryWindow(
+            self.limit, self.cursor, tuple(sorted(purposes)) if purposes is not None else None
+        )
+        request = lookup(kind, scope, window=window, **filters)
+        reads = [request]
+        if document:
+            reads.append(lookup("document", scope, uid=document))
+
+        def read(tx):
+            if document:
+                tx.get("document", scope, document)
+            # The outer snapshot query returns rows in slot/UID order.
+            rows = sorted(
+                tx.summary(request).values(),
+                key=lambda r: (r["created"], r["uid"]),
+                reverse=purposes is not None,
+            )
+            return self(rows, view)
+
+        return svc.store.transact(read, preload=reads)
 
     def __call__(self, rows, view):
         if self.cursor:
@@ -204,6 +233,10 @@ def document(body: Document, ctx: Ctx, key: Key):
         "document",
         body.data(),
         lambda tx: document_view(get_document(tx, p, body.external_key)),
+        preload=(
+            lookup("operation", p.scope, identity=fingerprint(["document", key])),
+            lookup("document", p.scope, identity=fingerprint(["external", body.external_key])),
+        ),
     )
 
 
@@ -232,18 +265,18 @@ def history(doc: UUID, ctx: Ctx, page: Page = Depends(), source_revision: str | 
     svc, p = ctx
     p.allow("read")
 
-    def read(tx):
-        tx.get("document", p.scope, str(doc))
-        return page(
-            [
-                v
-                for v in tx.rows("document_version", p.scope, parent=str(doc))
-                if source_revision is None or v["details"]["source_revision"] == source_revision
-            ],
-            version_view,
-        )
-
-    return svc.store.transact(read)
+    filters = {}
+    if source_revision is not None:
+        filters["identity"] = fingerprint([str(doc), source_revision])
+    return page.history(
+        svc,
+        "document_version",
+        p.scope,
+        version_view,
+        document=str(doc),
+        parent=str(doc),
+        **filters,
+    )
 
 
 @router.post(
@@ -286,16 +319,13 @@ def enqueue(body: RunRequest, ctx: Ctx, key: Key):
 def runs(ctx: Ctx, page: Page = Depends(), state: str | None = None):
     svc, p = ctx
     p.allow("read")
-    return svc.store.transact(
-        lambda tx: page(
-            [
-                r
-                for r in reversed(tx.rows("extraction", p.scope))
-                if r["details"]["settings"]["purpose"] in p.purposes
-                and (not state or r["state"] == state)
-            ],
-            run_view,
-        )
+    return page.history(
+        svc,
+        "extraction",
+        p.scope,
+        run_view,
+        purposes=p.purposes,
+        **({"state": state} if state else {}),
     )
 
 
@@ -313,6 +343,26 @@ def status(run: UUID, ctx: Ctx):
 def result(run: UUID, ctx: Ctx):
     svc, p = ctx
     return svc.result(p, str(run))
+
+
+@router.post(
+    "/extractions/{run}/evidence/",
+    response_model=view.EvidenceBatch,
+    responses={202: {"model": view.Failure}},
+)
+def evidence_batch(run: UUID, body: EvidenceRequest, ctx: Ctx):
+    svc, p = ctx
+    keys = [str(key) for key in body.citation_uids]
+    values = svc.result(p, str(run), keys)
+    items = [
+        {
+            "citation_uid": key,
+            "media_type": media,
+            "text" if media == "text/plain" else "png_base64": value,
+        }
+        for key, (media, value) in zip(keys, values, strict=True)
+    ]
+    return {"items": items}
 
 
 @router.get(
@@ -342,16 +392,7 @@ def submit(body: BatchRequest, ctx: Ctx, key: Key):
 def batches(ctx: Ctx, page: Page = Depends()):
     svc, p = ctx
     p.allow("read")
-    return svc.store.transact(
-        lambda tx: page(
-            [
-                b
-                for b in reversed(tx.rows("batch", p.scope))
-                if b["details"]["settings"]["purpose"] in p.purposes
-            ],
-            batch_view,
-        )
-    )
+    return page.history(svc, "batch", p.scope, batch_view, purposes=p.purposes)
 
 
 @router.get("/batches/{batch}/", response_model=view.Progress)
@@ -370,21 +411,23 @@ def items(
 ):
     svc, p = ctx
 
+    window = ItemWindow(listing == "results", page.limit, page.cursor)
+    request = lookup(
+        "batch_item",
+        p.scope,
+        parent=str(batch),
+        window=window,
+        **({"state": state} if state else {}),
+    )
+
     def read(tx):
         svc.batch(tx, p, str(batch))
-        rows = tx.rows("batch_item", p.scope, parent=str(batch))
-        if listing == "results":
-            rows = [r for r in rows if r["details"].get("sequence")]
-        rows.sort(key=lambda r: r["details"]["sequence" if listing == "results" else "ordinal"])
-        return page([r for r in rows if not state or r["state"] == state], item_view)
+        rows = list(tx.summary(request).values())
+        field = "sequence" if window.published else "ordinal"
+        rows.sort(key=lambda r: (r["details"][field], r["created"], r["uid"]))
+        return page(rows, item_view)
 
-    return svc.store.transact(
-        read,
-        preload=(
-            lookup("batch", p.scope, uid=str(batch)),
-            lookup("batch_item", p.scope, parent=str(batch)),
-        ),
-    )
+    return svc.store.transact(read, preload=(lookup("batch", p.scope, uid=str(batch)), request))
 
 
 @router.post("/batches/{batch}/cancel/", response_model=view.Batch)
@@ -398,30 +441,7 @@ def summary(ctx: Ctx):
     svc, p = ctx
     p.allow("operate")
 
-    def read(tx):
-        runs = tx.rows("extraction", p.scope)
-        budget = tx.rows("budget_reservation", p.scope)
-        states = {}
-        for r in runs:
-            states[r["state"]] = states.get(r["state"], 0) + 1
-
-        oldest = min(
-            (r["created"] / 1e6 for r in runs if r["state"] in ("queued", "retry_wait")),
-            default=time.time(),
-        )
-        return dict(
-            states=states,
-            oldest_wait_seconds=max(0, int(time.time() - oldest)),
-            unresolved=sum(b["state"] == "reserved" for b in budget),
-            tokens=sum(
-                b["details"].get(k, 0) for b in budget for k in ("input_tokens", "output_tokens")
-            ),
-            failed_cleanup=sum(
-                e["details"]["code"] == "delete_failed" for e in tx.rows("audit_event", p.scope)
-            ),
-        )
-
-    return svc.store.transact(read)
+    return svc.store.operations(p.scope)
 
 
 @router.post("/policies/{revision}/preview/", status_code=202, response_model=view.Accepted)
@@ -434,7 +454,7 @@ def preview(revision: UUID, body: RunRequest, ctx: Ctx, key: Key, match: Match):
 def configurations(collection: Collection, ctx: Ctx, page: Page = Depends()):
     svc, p = ctx
     require(p.roles & {"configure", "publish", "preview"}, 403, "access_denied")
-    return svc.store.transact(lambda tx: page(tx.rows(KINDS[collection], CONFIG), public_config))
+    return page.history(svc, KINDS[collection], CONFIG, public_config)
 
 
 @router.post("/{collection}/", status_code=201, response_model=view.Configuration)
@@ -497,13 +517,39 @@ def storage_access(action):
 
 
 @storage.post("/")
-async def put_object(request: Request, vault=storage_access("put")):
-    return {"ref": await run_in_threadpool(vault.put, await request.body())}
+async def put_object(
+    request: Request,
+    verify: bool = False,
+    result_key: UUID | None = None,
+    vault=storage_access("put"),
+):
+    content = await request.body()
+    if result_key:
+        require(verify, 422, "verification_required")
+        ref, digest = await run_in_threadpool(
+            vault.put_verified, content, result_key=str(result_key)
+        )
+        return {"ref": ref, "sha256": digest, "result_key": str(result_key)}
+    if verify:
+        ref, digest = await run_in_threadpool(vault.put_verified, content)
+        return {"ref": ref, "sha256": digest}
+    return {"ref": await run_in_threadpool(vault.put, content)}
 
 
 @storage.get("/")
 def list_objects(page: Annotated[int, Query(ge=1)], vault=storage_access("list")):
     return vault.page(page)
+
+
+@storage.get("/results/{key}/")
+def recover_object(key: UUID, vault=storage_access("get")):
+    found = vault.find_result(str(key))
+    if not found:
+        return Response(content=b"", media_type="application/octet-stream")
+    ref, content = found
+    return Response(
+        content, headers={"X-DI-Result-Ref": ref}, media_type="application/octet-stream"
+    )
 
 
 @storage.get("/{ref}/")

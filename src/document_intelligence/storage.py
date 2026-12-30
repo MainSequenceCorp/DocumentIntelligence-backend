@@ -20,15 +20,32 @@ class LocalVault:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(not root.is_symlink() and root.stat().st_mode & 0o077 == 0, 503, "unsafe_vault")
 
-    def put(self, content):
-        key = uid()
-        with os.fdopen(
-            os.open(self.root / key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
-        ) as file:
+    def put(self, content, *, result_key=None):
+        # A recoverable name must never expose an incomplete JSON file.
+        tmp = self.root / uid()
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
             file.write(content)
             file.flush()
             os.fsync(file.fileno())
+        if not result_key:
+            return tmp.name
+        key = str(UUID(result_key))
+        try:
+            os.link(tmp, self.root / key)
+        finally:
+            tmp.unlink()
+        directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
         return key
+
+    def find_result(self, key):
+        try:
+            return key, self.get(key)
+        except FileNotFoundError:
+            return None
 
     def get(self, key):
         return (self.root / str(UUID(key))).read_bytes()
@@ -39,7 +56,7 @@ class LocalVault:
     def objects(self):
         for item in self.root.iterdir():
             if item.is_file():
-                yield item.name, item.stat().st_mtime
+                yield item.name, item.stat().st_mtime, item.name
 
 
 class S3Vault:
@@ -52,8 +69,8 @@ class S3Vault:
         self.bucket = bucket
         self.prefix = prefix + "/"
 
-    def put(self, content):
-        key = uid()
+    def put(self, content, *, result_key=None):
+        key = str(UUID(result_key)) if result_key else uid()
         self.client.put_object(
             Bucket=self.bucket,
             Key=self.prefix + key,
@@ -72,6 +89,16 @@ class S3Vault:
         finally:
             stream.close()
 
+    def find_result(self, key):
+        from botocore.exceptions import ClientError
+
+        try:
+            return key, self.get(key)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "NoSuchKey":
+                return None
+            raise
+
     def delete(self, key):
         self.client.delete_object(Bucket=self.bucket, Key=self.prefix + str(UUID(key)))
 
@@ -80,7 +107,8 @@ class S3Vault:
             Bucket=self.bucket, Prefix=self.prefix
         ):
             for item in page.get("Contents", []):
-                yield item["Key"][len(self.prefix) :], item["LastModified"].timestamp()
+                key = item["Key"][len(self.prefix) :]
+                yield key, item["LastModified"].timestamp(), key
 
 
 def validate_path(name):
@@ -123,39 +151,71 @@ class Artifacts:
 
     def browse(self, principal, selector):
         bucket = selector["bucket_uid"]
-        pending = [selector["prefix"]]
-        seen = set()
+        root = selector["prefix"]
+        self.allowed(principal, bucket, root)
+        pending = [root]
+        scheduled = {root}
+        partial = False
         while pending:
             prefix = pending.pop()
-            self.allowed(principal, bucket, prefix)
-            if prefix in seen:
-                continue
-            seen.add(prefix)
-            require(len(seen) <= 1000, 413, "folder_limit")
-            page = 1
-            while True:
-                data = self.get(
-                    f"buckets/{UUID(bucket)}/browse/", prefix=prefix, page=page, page_size=100
-                )
-                require(
-                    data["bucket_uid"] == bucket and data["current_prefix"] == prefix,
-                    409,
-                    "source_changed",
-                )
-                if selector["recursive"] and page == 1:
-                    for folder in data["folders"]:
-                        child = folder["prefix"]
-                        require(
-                            child.startswith(prefix) and child.endswith("/"), 403, "invalid_source"
-                        )
-                        pending.append(child)
-                for item in data["files"]:
-                    require(item["name"].startswith(prefix), 403, "invalid_source")
-                    yield str(UUID(item["uid"]))
-                if not data["pagination"]["has_next"]:
+            for page in range(1, 1001):
+                try:
+                    data = self.get(
+                        f"buckets/{UUID(bucket)}/browse/", prefix=prefix, page=page, page_size=100
+                    )
+                    require(
+                        data["bucket_uid"] == bucket and data["current_prefix"] == prefix,
+                        409,
+                        "source_changed",
+                    )
+                    if selector["recursive"]:
+                        # Some catalogs repeat the folder list on every page.
+                        # Others return new children alongside paginated files.
+                        for folder in data.get("folders", []):
+                            child = folder["prefix"]
+                            if child in scheduled:
+                                continue
+                            if (
+                                len(scheduled) >= 1000
+                                or not child.startswith(prefix)
+                                or not child.endswith("/")
+                            ):
+                                partial = True
+                                continue
+                            try:
+                                self.allowed(principal, bucket, child)
+                            except Fault:
+                                partial = True
+                                continue
+                            scheduled.add(child)
+                            pending.append(child)
+                    for item in data["files"]:
+                        name = item["name"]
+                        if not name.startswith(prefix):
+                            partial = True
+                            continue
+                        if name.endswith("/") or (
+                            not selector["recursive"] and "/" in name[len(prefix) :]
+                        ):
+                            continue
+                        try:
+                            validate_path(name)
+                            key = str(UUID(item["uid"]))
+                        except (Fault, KeyError, TypeError, ValueError, AttributeError):
+                            partial = True
+                            continue
+                        yield key
+                    if not data["pagination"]["has_next"]:
+                        break
+                except Exception:
+                    # Defer the signal until all other known branches have run.
+                    # Never return a denied path or a platform error to callers.
+                    partial = True
                     break
-                page += 1
-                require(page <= 1000, 413, "source_limit")
+            else:
+                partial = True
+        if partial:
+            raise Fault(409, "incomplete_listing")
 
     def authorize(self, principal, key, selector=None):
         try:

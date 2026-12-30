@@ -39,6 +39,17 @@ class Model(BaseModel):
         return self.model_dump(mode="json")
 
 
+class EvidenceRequest(Model):
+    citation_uids: list[UUID] = Field(min_length=1, max_length=32)
+
+    @field_validator("citation_uids")
+    @classmethod
+    def unique(cls, value):
+        if len(set(value)) != len(value):
+            raise ValueError("Duplicate citation")
+        return value
+
+
 class Document(Model):
     external_key: Opaque
 

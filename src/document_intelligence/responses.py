@@ -6,6 +6,22 @@ from uuid import UUID
 from .contracts import Config, Media, Model, ProfileConfig
 
 
+class TextEvidence(Model):
+    citation_uid: UUID
+    media_type: Literal["text/plain"]
+    text: str
+
+
+class VisualEvidence(Model):
+    citation_uid: UUID
+    media_type: Literal["image/png"]
+    png_base64: str
+
+
+class EvidenceBatch(Model):
+    items: list[TextEvidence | VisualEvidence]
+
+
 class Failure(Model):
     code: str
     retryable: bool

@@ -2,6 +2,15 @@
 
 **Production release** · The [workflow](../../.mainsequence/workflows/document-intelligence.yaml) targets Production only. The first push to `main` creates the targets. Promote subsequent commits with an exact `di-vX.Y.Z` release tag. The workflow prepares the image, runs the application migration, deploys the authenticated API and builds the site. Check that the independent Jobs run the same commit before admitting work. A successful build alone does not establish extraction readiness.
 
+**Local coordination changes** · [ADR 0005](../adr/0005-extraction-call-budget.md)
+documents the offline call counts, private verified upload and evidence API.
+The local worker assigns an opaque key before inference. The compatible API
+must support verified keyed uploads, worker-only recovery and both legacy
+and wrapped private results before enabling new workers. An earlier API
+cannot read new envelopes. Retain a compatible reader while any are live.
+The historical traces below describe earlier releases. Drain pending prefix
+discoveries before rollback to workers without singleton membership support.
+
 ## Local development
 
 Use Python 3.13 on Linux with `libseccomp.so.2`. Use Node 22.12+ or 24, npm 10+ and the checked-in locks. Keep the synthetic test store private. The decoder requires a separate process with CPU, memory, wall-time, pixel and output limits. Failure to load the syscall filter rejects the input.
@@ -60,6 +69,13 @@ For other local work, choose a separate private `DI_LOCAL_DIR`, grant file and m
 ```
 
 The Artifact vault requires both the staging upload and final download hosts. With S3 storage an empty `DI_ARTIFACT_HOSTS` disables Artifact input. After qualification, supply a comma-separated list of exact HTTPS storage hostnames. The SDK reads the authorized object description. Signed links stay in memory, redirects are refused, byte length and snapshot digests are checked. Artifact grants require an `expires_at` deadline. The grant's `folders` map is keyed by Bucket UID with a list of permitted prefixes ending in `/`. An example is `{"00000000-0000-4000-8000-000000000111":["incoming/"]}`. Ensure the API and worker have scoped read access to the relevant platform objects and that loss of source authorization removes the delegation. Prefix coverage is an observed traversal with a 1,000-object bound. Use an exact manifest when membership matters.
+
+To skip cold Secret name lookups, an operator can provide `DI_SETTINGS_UID`
+alongside the workload's existing `DI_SETTINGS_NAME` and set `DI_GRANTS_UID`
+in the settings JSON. Both are optional Secret identifiers. The adapter checks
+the returned UID, expected name and Environment and fails closed on mismatch.
+Update the pins when replacing Secret objects. Grant values are always fetched
+at the authorization boundary. The checked-in workflow uses name discovery.
 
 ### DOCUMENT_INTELLIGENCE_GRANTS
 
@@ -156,8 +172,9 @@ Use `en` for English numeric punctuation and ISO dates. `de` accepts German grou
 
 - HTTP 202 acknowledges durable work. Each admitted batch can launch one JobRun. A bounded launch request returns a JobRun UID when confirmed. The recovery Job runs every minute UTC. Two active batches per organization and Environment each use at most two document threads. Lease duration is 120 seconds with a 30-second heartbeat. Workers stop taking new work at 28 minutes. Batches have a 24-hour deadline.
 - `launch_unknown` holds a slot. Recovery checks registration and up to 200 JobRun records for the exact argument vector. If unresolved, inspect the platform history and workload permissions. Never start a competing launch on a timeout. Only confirmed rejection, terminal execution or expired worker ownership permits replacement.
+- On takeover, check active slots for a verified private JSON result. Recovery can publish it without another model or storage write. If only a provider UID survives, recover its recorded response. A lost registration reply or a hard stop before persisting JSON can leave up to two active intents ambiguous. Continue the queued items.
 - `dispatch_unknown` holds its reservation. Check recorded inference and platform usage by request UID. A known pending request is polled without another completion. Do not manually clear an uncertain reservation or rerun to repair a missing response. Only confirmed pre-admission throttles retry. Budgets count calls per scope per UTC day. Tokens are reported when available. Monetary price ceilings and automated billing reconciliation are outside this build.
-- Hourly cleanup at minute 17 UTC retires originals after 24 hours, results after the policy TTL, receipts after seven days, audit events after 90 days and terminal batch selectors after 24 hours. Unreferenced objects have a 24-hour grace period. Expiry blocks reads before deletion. Failed deletions are retried by subsequent sweeps. Inspect `operations/summary/` and workload exit status. Platform inference history and provider storage have separate retention controls.
+- Hourly cleanup at minute 17 UTC retires originals after 24 hours, results after the policy TTL, receipts after seven days, audit events after 90 days and terminal batch selectors after 24 hours. Unreferenced objects have a 24-hour grace period. The cleaner protects published references and the opaque keys of active dispatches. Older vault listings without object keys defer ambiguous deletion while a keyed attempt is active. Expiry blocks reads before deletion. Failed deletions are retried by subsequent sweeps. Inspect `operations/summary/` and workload exit status. Platform inference history and provider storage have separate retention controls.
 - By default recorded inference content is retained by the platform. A published policy can explicitly set `inference_content_ttl` in seconds to schedule SDK `delete_content` for each identified, dedicated sessionless conversation after a terminal attempt. This excludes previews and unknown requests without a conversation UID. Confirm deletion permission for the cleanup identity and the independent provider retention agreement before opting in. Failed deletions are audited and retried. The test uses a stub and does not erase live content.
 - To stop new admissions, disable the policy. To stop pending use, revoke it and remove affected grants. Preserve metadata, reconcile in-flight work, roll back to a compatible service image and select an approved policy for future runs. The additive migration intentionally has no destructive downgrade.
 
@@ -165,7 +182,8 @@ Use `en` for English numeric punctuation and ISO dates. `de` accepts German grou
 
 Run the extraction Job with the single argument `--check-runtime`. It generates
 a blank PDF in memory, checks the isolated decoder and asks the configured API
-to store, read and remove its private probe. It does not submit a batch, read
+to verify a keyed upload, read the private probe by reference, find the same
+probe by key and remove it. It does not submit a batch, read
 a customer's data or invoke inference. Confirm a successful JobRun and both
 readiness messages before admitting a test batch. The API requires the exact
 workload identity for these internal routes. A failed transfer can leave a
@@ -221,6 +239,21 @@ disable the synthetic policy after verification.
 
 ## Verification boundary
 
+The current local build passed 129 offline tests. The locked SDK compiler
+produced SQL for local execution. The benchmark uses simulated Jobs, Artifacts
+and inference. See [the timings](../adr/0005-extraction-call-budget.md#local-timing-on-metatables-01100)
+and [acceptance cases](../implementation-plan.md#local-acceptance-for-http-v1).
+The historical hosted runs below predate this build.
+
+The local browser used the actual React application and FastAPI routes with
+an isolated synthetic store and a substitute identity. A reader with evidence
+access opened the page-nine excerpt. A read-only identity saw page labels
+without evidence controls. Configure-only and publish-only users had separate
+actions. An operator saw counters, a submitter saw intake and an identity with
+no roles saw no actions. After one tab saved a draft, an older edit in a second
+tab displayed the revision conflict. The theme audit, contract check and web
+build passed. These checks do not exercise hosted iframe authentication.
+
 Production here means the project's Production Environment on the
 development-stack backend. The separate production backend was outside this
 test. The [infrastructure incident](https://github.com/Main-Sequence-Server-Side/tdag-django/issues/1511)
@@ -228,7 +261,7 @@ records the tenancy and the managed Azure rollout.
 
 | Evidence | Observed outcome |
 | --- | --- |
-| [Service tests](../../tests/test_service.py) | Synthetic HTTP, history, receipts, delegated partitions, image review, mixed segments, inspection, cancellation, retry, lease recovery, quota accounting, retention and 80 distinct Artifact IDs with one revoked source. Provider and platform objects are simulated. |
+| [Service tests](../../tests/test_service.py) | Synthetic HTTP, history, receipts, delegated partitions, image review, mixed segments, inspection, cancellation, retry, lease recovery, quota accounting, retention, 80 distinct Artifact IDs with a replaced file and denied branch, and the 1,000-PDF call budget with one registration transaction. Provider and platform objects are simulated. |
 | [Platform tests](../../tests/test_platform.py) | Actual MetaTables migration, registration contracts and compiled statements exercised against SQLite. Guard failure and late transaction rollback checked. |
 | [Development smoke test](../../tests/live_service.py) | One native nine-page PDF, one recorded SDK call, five correct fields, six citations. Checked the page-nine total through the development site. |
 | Local connector compatibility | The current Drive client used its installation header, buyer and line fields to run capabilities, pinned historical upload, replay, version readback, projection and evidence flow against the local API with synthetic data, substituted release transport and provider. No connector code is required by this service. |
@@ -270,7 +303,7 @@ cleared, all five temporary bindings were removed and the API returned 403.
 | All MetaTables requests including replay, monitoring and verification | 313 | 59 |
 | All database statements on that path | 1,336 | 297 |
 
-The new trace has 10 core reads and 11 transactions, including two independent
+The `di-v0.1.4` trace has 10 core reads and 11 transactions, including two independent
 lease renewals. Outside the core flow, replay used two reads, five monitor
 polls used five reads, the readback checks used twelve calls and six citation
 checks used eighteen calls. The earlier run needed eight monitor polls.

@@ -2,7 +2,7 @@
 
 | Decision record | Value |
 | --- | --- |
-| Status | Service boundary accepted. HTTP v1 deployed. See the [verification record](../operations/README.md#verification-boundary) for remaining production checks. |
+| Status | Service boundary accepted. HTTP v1 deployed on an earlier release. ADR 0005 verified locally. See the [verification record](../operations/README.md#verification-boundary) for remaining production checks. |
 | Owner | [MainSequenceCorp/DocumentIntelligence-backend](https://github.com/MainSequenceCorp/DocumentIntelligence-backend) |
 | Baseline | Python + Vite scaffold [`6617280`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/6617280965bc7804a37a491aec492d225ea87274) and first service decision [`1369038`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/13690387669ab63162bfa02281b95c29f35a6c0c), 29 December 2026 |
 | Supersedes | Standalone extraction library proposal `cba064f` in the retired GitHub-only repository `MainSequenceCorp/DocumentIntelligence` |
@@ -25,10 +25,19 @@ No deployment or consumer adoption follows from this ADR.
 **Companion decisions.** [ADR 0002](0002-one-pass-visual-extraction.md) defines
 the native PDF route and the optional page-image route. [ADR 0003](0003-batch-jobs-and-private-results.md)
 adds asynchronous Artifact batches and JobRun tracking. Each extraction keeps
-its own private result payload under section 7.
+its own private result payload under section 7. [ADR 0005](0005-extraction-call-budget.md)
+defines one registration transaction for the captured membership, one
+publication per verified private result, crash recovery and grouped evidence reads.
+The hosted baseline predates those changes.
 
 **Current state.** The [authenticated API](../../api/app/main.py), [React site](../../web/src/App.tsx),
 private storage adapters, coordination schema and [Jobs](../../jobs/) are implemented.
+The current local build uses Main Sequence 9.0.58 and MetaTables 0.1.100.
+The [independent client test](../../tests/test_service.py) processes the same
+rotated German invoice through a personal upload and an installation-scoped
+Artifact. The clients recover their own evidence and cannot see each other's
+work. The [local timing record](0005-extraction-call-budget.md#local-timing-on-metatables-01100)
+distinguishes per-file decoding from reuse of identical fixture bytes.
 The local API and worker verified a nine-page synthetic invoice through SDK 9.0.57,
 including receipt replay, five values and six citations. The trusted CLI pilot
 is separate. The Production Environment on the development-stack backend
@@ -305,6 +314,7 @@ an explicit revision. Resolve `purchase-documents@v1` to profile revision 1 and
 | `POST extractions/` | Submit a new run for a permitted `version_uid`, profile, policy, purpose and requested field subset. Return 202, the run ID and status location. |
 | `GET extractions/{run_uid}/` | Return state, stage, attempt count, version, pinned settings, warnings, retry guidance and result availability. Poll using the supplied delay. |
 | `GET extractions/{run_uid}/result/` | Retrieve a completed or reviewable `document-result@v1`, subject to current permission and retention. |
+| `POST extractions/{run_uid}/evidence/` | Resolve 1–32 distinct citation IDs in order under one evidence authorization and audit. Return only verified excerpts and crops. |
 | `GET extractions/{run_uid}/evidence/{citation_uid}/` | Return only the cited excerpt or crop after revalidation. No caller-supplied arbitrary ranges. Disable caching of private responses. |
 | `POST extractions/{run_uid}/cancel/` | Request cancellation, stop new dispatches and expose any work already sent. |
 | `GET` and `POST` on `profiles/`, `policies/` and `provider-bindings/` | List authorized configuration or create a draft. Read individual revisions by UUID. |
@@ -571,7 +581,8 @@ physical table per record with shared tenant, scope, identity, parent, state,
 revision and timestamp columns. `details` carries versioned operational
 metadata. A sixteenth internal singleton fences business commits. The
 [coordination decision](0004-coordination-and-snapshots.md) groups reads by
-checkpoint and renews each lease on its own execution row. The
+checkpoint and renews each lease on its own execution row. A worker can
+continue from a committed revision only for a guarded write. The
 Alembic version registry is separate. The implementation uses guarded
 transactions for relationships, daily call slots for budget reservations
 and application filtering for due times. Further indexes and monetary limits

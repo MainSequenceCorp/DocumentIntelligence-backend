@@ -2,10 +2,12 @@
 
 import os
 from datetime import datetime
+from hashlib import sha256
 from urllib.parse import urlparse
 from uuid import UUID
 
 import requests
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from mainsequence.client import ResourceRelease
 from mainsequence.client.client import MainSequenceClient
@@ -59,6 +61,16 @@ class ArtifactVault:
         return (self.bucket + "/" + name).encode()
 
     def put(self, content):
+        return self._write(content)["uid"]
+
+    def put_verified(self, content, *, result_key=None):
+        item = self._write(content, result_key=result_key)
+        # Registration normally returns the signed read address. Verify the
+        # actual encrypted object, with a metadata lookup for older responses.
+        raw = self._download(item) if item.get("content") else self.get(item["uid"])
+        return item["uid"], sha256(raw).hexdigest()
+
+    def _write(self, content, *, result_key=None):
         require(0 < len(content) <= MAX_BYTES, 413, "invalid_vault_size")
         # A renamed or replaced Bucket must not silently become the destination.
         target = self.get_info(f"buckets/{self.bucket}/")
@@ -67,7 +79,7 @@ class ArtifactVault:
             503,
             "vault_mismatch",
         )
-        name = self.prefix + uid()
+        name = self.prefix + (str(UUID(result_key)) if result_key else uid())
         params = dict(name=name, bucket_name=self.name, organization_environment_uid=self.env)
         nonce = os.urandom(12)
         sealed = nonce + self.cipher.encrypt(nonce, content, self.aad(name))
@@ -100,11 +112,14 @@ class ArtifactVault:
         ref = str(UUID(item["uid"]))
         self.check(item, ref)
         require(item["name"] == name, 503, "vault_mismatch")
-        return ref
+        return item
 
     def get(self, key):
         item = self.get_info(f"artifacts/{UUID(key)}/")
         self.check(item, key)
+        return self._download(item)
+
+    def _download(self, item):
         data = download(item["content"], self.hosts, MAX_BYTES + 28)
         return self.cipher.decrypt(data[:12], data[12:], self.aad(item["name"]))
 
@@ -118,7 +133,31 @@ class ArtifactVault:
         except NotFoundError:
             pass
 
-    def page(self, number):
+    def find_result(self, key):
+        """Recover one exact private object after an interrupted publication."""
+        name = self.prefix + str(UUID(key))
+        match = None
+        number = 1
+        while True:
+            page = self._browse(number)
+            for record in page["files"]:
+                if record["name"] == name:
+                    require(match is None, 409, "ambiguous_result")
+                    match = str(UUID(record["uid"]))
+            if not page["pagination"]["has_next"]:
+                break
+            number += 1
+        if not match:
+            return None
+        item = self.get_info(f"artifacts/{match}/")
+        self.check(item, match)
+        require(item["name"] == name, 403, "vault_mismatch")
+        try:
+            return match, self._download(item)
+        except (InvalidTag, ValueError):
+            raise Fault(409, "result_mismatch") from None
+
+    def _browse(self, number):
         page = self.get_info(
             f"buckets/{self.bucket}/browse/", prefix=self.prefix, page=number, page_size=100
         )
@@ -127,13 +166,23 @@ class ArtifactVault:
             503,
             "vault_mismatch",
         )
-        return dict(
-            items=[
-                (str(UUID(f["uid"])), datetime.fromisoformat(f["creation_date"]).timestamp())
-                for f in page["files"]
-            ],
-            more=page["pagination"]["has_next"],
-        )
+        return page
+
+    def page(self, number):
+        page = self._browse(number)
+        items = []
+        object_keys = {}
+        for record in page["files"]:
+            ref = str(UUID(record["uid"]))
+            name = record["name"]
+            require(name.startswith(self.prefix), 503, "vault_mismatch")
+            key = str(UUID(name[len(self.prefix) :]))
+            require(name == self.prefix + key, 503, "vault_mismatch")
+            items.append((ref, datetime.fromisoformat(record["creation_date"]).timestamp()))
+            object_keys[ref] = key
+        # Keep the existing pairs for older cleaners. A hosted Artifact UID
+        # differs from the opaque object key reserved before publication.
+        return dict(items=items, object_keys=object_keys, more=page["pagination"]["has_next"])
 
 
 class WorkerVault:
@@ -156,6 +205,8 @@ class WorkerVault:
                 code = response.json()["code"]
             except (KeyError, ValueError, TypeError):
                 code = None
+            if response.status_code == 409 and code in ("result_mismatch", "ambiguous_result"):
+                raise Fault(409, code)
             # Only known service errors can be copied into Job logs.
             allowed = {
                 f"storage_{op}_{reason}"
@@ -180,14 +231,34 @@ class WorkerVault:
     def get(self, key):
         return self.request("GET", f"{UUID(key)}/").content
 
+    def _upload(self, content, **kwargs):
+        return self.request(
+            "POST", "", data=content, headers={"Content-Type": "application/octet-stream"}, **kwargs
+        ).json()
+
     def put(self, content):
-        return str(
-            UUID(
-                self.request(
-                    "POST", "", data=content, headers={"Content-Type": "application/octet-stream"}
-                ).json()["ref"]
-            )
-        )
+        return str(UUID(self._upload(content)["ref"]))
+
+    def put_verified(self, content, *, result_key=None):
+        params = {"verify": "true"}
+        if result_key:
+            params["result_key"] = str(UUID(result_key))
+        result = self._upload(content, params=params)
+        if result_key:
+            require(result.get("result_key") == result_key, 503, "vault_protocol_mismatch")
+        ref = str(UUID(result["ref"]))
+        if "sha256" in result:
+            return ref, result["sha256"]
+        # A previous API version may ignore the query flag.
+        return ref, sha256(self.get(ref)).hexdigest()
+
+    def find_result(self, key):
+        response = self.request("GET", f"results/{UUID(key)}/")
+        ref = response.headers.get("X-DI-Result-Ref")
+        if not ref and not response.content:
+            return None
+        require(ref and response.content, 409, "result_mismatch")
+        return str(UUID(ref)), response.content
 
     def delete(self, key):
         self.request("DELETE", f"{UUID(key)}/")
@@ -196,7 +267,8 @@ class WorkerVault:
         number = 1
         while True:
             page = self.request("GET", "", params={"page": number}).json()
-            yield from page["items"]
+            for ref, created in page["items"]:
+                yield ref, created, page.get("object_keys", {}).get(ref)
             if not page["more"]:
                 return
             number += 1

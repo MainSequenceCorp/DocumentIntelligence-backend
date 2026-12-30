@@ -69,12 +69,47 @@ Use `GET batches/{batch_uid}/` for job history, coverage, counts and progress. `
 
 List responses contain `items`, `next_cursor` and `last_cursor`. Pass `limit` (1–200) and opaque `cursor`. While a batch is running, poll from the last publication cursor after draining the available pages. Expired publications retain their position and lose their result link.
 
+A recursive prefix scans subfolders on every page. Folder markers and repeated
+Artifact UIDs do not consume the 1,000-member allowance. If a folder is denied
+or the traversal stops early, check `coverage` for `partial`. Accessible siblings
+can still finish. A file replaced during download has an item failure with no
+run. Never assume that the number of observed items is the size of the folder.
+
+`GET extractions/` and `GET batches/` return the newest authorized entries
+first. Keep the same filters when resuming. A cursor outside the current
+authorized selection returns `422 invalid_cursor`. Use `GET operations/summary/`
+with the `operate` role for partition-level run counts, queue age in seconds,
+unresolved reservations, token totals and cleanup failure events. It confers
+no permission to open a result or citation.
+
 ## Read and verify
 
 - Poll `GET extractions/{run_uid}/`. Honor `Retry-After` or `retry_after`. `POST extractions/{run_uid}/cancel/` requests cancellation. A sent request can still incur usage.
 - When `result_available` is true, use `GET extractions/{run_uid}/result/`. Require matching document, version, run, original digest, page count, profile, policy, schema and coverage. The service never files accounting entries. `needs_review` may have no safe payload. Never automatically approve a result with warnings.
 - Retrieve a citation at `GET extractions/{run_uid}/evidence/{citation_uid}/` with the independent `evidence` role. The API returns a UTF-8 excerpt or one PNG crop. `visual_review` means someone must compare the printed region to the model's claim. This check is private and makes no model calls. The original can expire before its result.
 - Pending reads return 202. Expired content returns 410. Unknown, inaccessible or unavailable resources can return 404. Reject mismatched digests, unknown major versions and unsafe warnings. See [error handling](../adr/0001-document-intelligence.md#8-failures-retries-and-retention). Status, errors and batch listings contain no extracted values.
+
+### Verify several citations together
+
+The locally implemented `POST extractions/{run_uid}/evidence/` is a private,
+read-only request. It uses the same identity, installation header and
+`evidence` role as the single GET. No idempotency key is required. Check the
+target release's OpenAPI before using it. The hosted `di-v0.1.4` baseline
+supports the individual GET.
+
+```json
+{"citation_uids":["97a81628-d15a-4983-9bc5-72ebd1cc74df","e7e22e35-254c-475e-ae98-5d1a26fdb209"]}
+```
+
+A successful response has an `items` array in request order. Each item
+contains `citation_uid` and either `media_type: "text/plain"` with `text`,
+or `media_type: "image/png"` with `png_base64`. Decode the latter as PNG
+bytes. Never cache or log either form. The caller cannot supply page ranges
+or crop geometry. Use 1–32 unique IDs from one run. A request can include
+up to eight crops and 16 MiB of UTF-8 text plus encoded PNG content.
+Invalid lists return 422, excess content returns 413 and any unknown ID
+returns 404 without disclosing other items. The whole request is audited
+once. A missing or expired original prevents verification.
 
 ## Manage revisions
 

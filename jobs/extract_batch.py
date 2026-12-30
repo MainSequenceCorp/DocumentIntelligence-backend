@@ -2,8 +2,9 @@
 
 import argparse
 import os
+from hashlib import sha256
 from io import BytesIO
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pypdf import PdfWriter
 
@@ -22,9 +23,20 @@ def check_runtime(vault):
     content = page.getvalue()
     require(decode(content)["page_count"] == 1, 503, "decoder_probe_failed")
     print("Blank PDF decoder ready", flush=True)
-    ref = vault.put(content)
+    key = str(uuid4())
+    if hasattr(vault, "put_verified"):
+        ref, digest = vault.put_verified(content, result_key=key)
+    else:
+        ref = vault.put(content, result_key=key)
+        digest = sha256(content).hexdigest()
     try:
-        require(vault.get(ref) == content, 503, "vault_probe_failed")
+        require(
+            digest == sha256(content).hexdigest()
+            and vault.get(ref) == content
+            and vault.find_result(key) == (ref, content),
+            503,
+            "vault_probe_failed",
+        )
     finally:
         vault.delete(ref)
     print("Private storage ready", flush=True)

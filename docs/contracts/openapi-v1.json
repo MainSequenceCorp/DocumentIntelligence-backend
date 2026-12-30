@@ -1004,6 +1004,50 @@
         "title": "Edit",
         "type": "object"
       },
+      "EvidenceBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TextEvidence"
+                },
+                {
+                  "$ref": "#/components/schemas/VisualEvidence"
+                }
+              ]
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "EvidenceBatch",
+        "type": "object"
+      },
+      "EvidenceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "citation_uids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Citation Uids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "citation_uids"
+        ],
+        "title": "EvidenceRequest",
+        "type": "object"
+      },
       "Fact": {
         "additionalProperties": false,
         "properties": {
@@ -2370,6 +2414,32 @@
         "title": "Summary",
         "type": "object"
       },
+      "TextEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "citation_uid": {
+            "format": "uuid",
+            "title": "Citation Uid",
+            "type": "string"
+          },
+          "media_type": {
+            "const": "text/plain",
+            "title": "Media Type",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "citation_uid",
+          "media_type",
+          "text"
+        ],
+        "title": "TextEvidence",
+        "type": "object"
+      },
       "VersionItem": {
         "additionalProperties": false,
         "properties": {
@@ -2383,6 +2453,32 @@
           "version_uid"
         ],
         "title": "VersionItem",
+        "type": "object"
+      },
+      "VisualEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "citation_uid": {
+            "format": "uuid",
+            "title": "Citation Uid",
+            "type": "string"
+          },
+          "media_type": {
+            "const": "image/png",
+            "title": "Media Type",
+            "type": "string"
+          },
+          "png_base64": {
+            "title": "Png Base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "citation_uid",
+          "media_type",
+          "png_base64"
+        ],
+        "title": "VisualEvidence",
         "type": "object"
       }
     }
@@ -5217,6 +5313,173 @@
           }
         },
         "summary": "Cancel"
+      }
+    },
+    "/api/document-intelligence/v1/extractions/{run}/evidence/": {
+      "post": {
+        "operationId": "evidence_batch_api_document_intelligence_v1_extractions__run__evidence__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-DI-Installation-UID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Di-Installation-Uid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvidenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceBatch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Evidence Batch"
       }
     },
     "/api/document-intelligence/v1/extractions/{run}/evidence/{citation}/": {

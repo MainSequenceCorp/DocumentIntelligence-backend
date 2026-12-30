@@ -6,6 +6,14 @@ recorded inference once, verifies cited facts and stores the result privately.
 MetaTables hold operational metadata and opaque references only. The standalone
 React site uses the same API as application callers.
 
+The [local batch implementation](docs/adr/0005-extraction-call-budget.md#scaling-across-documents)
+registers a fresh Artifact list in one transaction. Each verified private
+JSON result then triggers one publication transaction. A 1,000-PDF synthetic
+batch used 1,007 foreground MetaTables calls, excluding renewals and observers.
+See the [local acceptance record](docs/implementation-plan.md#local-acceptance-for-http-v1)
+for the current build and the [per-file timings](docs/adr/0005-extraction-call-budget.md#local-timing-on-metatables-01100)
+for the 80- and 1,000-document runs.
+
 The [hosted verification record](docs/operations/README.md#verification-boundary)
 covers a nine-page synthetic invoice processed through the project's Production
 Environment on the development-stack backend, including the real JobRun,
@@ -16,6 +24,8 @@ MetaTables and encrypted Artifacts.
 - [ADR 0001 · Independent service](docs/adr/0001-document-intelligence.md)
 - [ADR 0002 · One-pass visual extraction through Main Sequence](docs/adr/0002-one-pass-visual-extraction.md)
 - [ADR 0003 · Asynchronous extraction batches and private results](docs/adr/0003-batch-jobs-and-private-results.md)
+- [ADR 0004 · Batch coordination and scoped MetaTables reads](docs/adr/0004-coordination-and-snapshots.md)
+- [ADR 0005 · MetaTables calls per document and private evidence reads](docs/adr/0005-extraction-call-budget.md)
 - [Implementation and verification plan](docs/implementation-plan.md)
 
 ## Run the service locally

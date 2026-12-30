@@ -1,6 +1,5 @@
 """Exercise the platform wire format offline with the installed SDK compiler."""
 
-from functools import partial
 from uuid import uuid4
 
 import pytest
@@ -8,6 +7,7 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.script import ScriptDirectory
 from metatables.migrations import alembic_config_for_provider
+from offline_metatables import bind_sqlite
 
 from src.document_intelligence import store
 from src.document_intelligence.access import authorize
@@ -29,30 +29,7 @@ def test_migration_and_guarded_sdk_transactions(tmp_path, monkeypatch):
     for model in MODELS:
         registration = model.build_registration_request(data_source_uid=source)
         assert registration.table_contract.physical.table_name in names
-    for function in ("compile_sqlalchemy_statement", "compile_sqlalchemy_statements"):
-        monkeypatch.setattr(
-            store,
-            function,
-            partial(getattr(store, function), dialect="sqlite", data_source_uid=source),
-        )
-
-    def execute(connection, statement):
-        return connection.exec_driver_sql(statement.sql, tuple(statement.parameters))
-
-    def select(request):
-        with engine.connect() as conn:
-            return {"rows": [dict(r) for r in execute(conn, request.statement).mappings()]}
-
-    def transaction(request):
-        with engine.begin() as conn:
-            assert request.statements[0].expect_rows == 1
-            for stmt in request.statements:
-                result = execute(conn, stmt)
-                if stmt.expect_rows is not None and result.rowcount != stmt.expect_rows:
-                    raise store.Conflict()
-
-    monkeypatch.setattr(store.MetaTable, "execute_operation", select)
-    monkeypatch.setattr(store.MetaTable, "execute_transaction", transaction)
+    bind_sqlite(monkeypatch, engine, source)
     repository = store.Store(str(uuid4()), str(uuid4()))
     record = repository.transact(
         lambda tx: tx.add("document", "scope", identity="doc", head_revision=0)
@@ -95,6 +72,162 @@ def test_migration_and_guarded_sdk_transactions(tmp_path, monkeypatch):
     )
     with pytest.raises(store.Conflict):
         repository.renew("a", "batch", token, 120)
+
+    def seed(tx):
+        version = tx.add("document_version", "a")
+        run = tx.add("extraction", "a", parent=version["uid"])
+        for caller, day, state in [
+            ("a", "1", "reserved"),
+            ("a", "1", "released"),
+            ("b", "1", "reserved"),
+            ("a", "2", "settled"),
+        ]:
+            tx.add("budget_reservation", caller, parent=day, state=state)
+        return run
+
+    run = repository.transact(seed)
+    usage = store.BudgetUsage("a", "1")
+    parent = store.ParentOf("extraction", uid=run["uid"])
+    unit = store.Unit(repository)
+    unit.prefetch(
+        store.lookup("document_version", "a", uid=parent),
+        store.lookup("document_version", "b", uid=parent),
+        usage,
+    )
+    assert unit.quota[usage] == 1
+    assert list(unit.loaded) == [("document_version", run["parent"])]
+    with pytest.raises(ValueError):
+        unit.prefetch(store.lookup("document_version", None, uid=parent))
+
+
+@pytest.mark.parametrize("size", [80, 1000])
+def test_bulk_registration_and_updates_compile_offline(tmp_path, monkeypatch, size):
+    repo = store.Store(str(uuid4()), str(uuid4()), local_path=tmp_path / "bulk.db")
+    batch = repo.transact(lambda tx: tx.add("batch", "a"))
+    other = repo.transact(lambda tx: tx.add("document", "b", identity=1))
+    source = str(uuid4())
+    counts = []
+
+    def compiled_write(steps):
+        counts.append([step.expect_rows for step in steps])
+        for dialect in ("postgresql", "sqlite"):
+            request = store.compile_sqlalchemy_statements(
+                steps, dialect=dialect, data_source_uid=source, operation="update"
+            )
+            assert [step.expect_rows for step in request.statements] == counts[-1]
+        with repo.engine.begin() as conn:
+            for step in request.statements:
+                result = conn.exec_driver_sql(step.sql, tuple(step.parameters))
+                if result.rowcount != step.expect_rows:
+                    raise store.Conflict
+
+    monkeypatch.setattr(repo, "write", compiled_write)
+
+    def register(tx):
+        tx.change("batch", tx.get("batch", "a", batch["uid"]), total=size)
+        for kind in ("document", "document_version", "input_copy", "extraction", "batch_item"):
+            for n in range(size):
+                tx.add(kind, "a", identity=n, ordinal=n)
+        for n in range(2):
+            attempt = tx.add("attempt", "a", identity=n, state="dispatching")
+            tx.add("budget_reservation", "a", state="reserved", attempt_uid=attempt["uid"])
+
+    repo.transact(register)
+    assert counts == [[1, size, size, size, size, size, 2, 2, 1]]
+    snapshot = store.Unit(repo)
+    snapshot.prefetch(
+        store.lookup("document", "a", identity=tuple(store.fingerprint(i) for i in range(size)))
+    )
+    for n in range(size):
+        row = snapshot.find("document", "a", n)
+        snapshot.change("document", row, state="ready", ordinal=size - n)
+    repo.commit(snapshot.revision, snapshot.statements())
+    assert counts[-1] == [1, size]
+    with pytest.raises(store.Conflict):
+        repo.commit(snapshot.revision, snapshot.statements())
+    rows = repo.transact(lambda tx: tx.rows("document", "a"))
+    assert {r["identity"]: r["details"]["ordinal"] for r in rows} == {
+        store.fingerprint(n): size - n for n in range(size)
+    }
+    assert repo.transact(lambda tx: tx.rows("document", "b")) == [other]
+
+
+def test_rejected_member_removes_only_its_changes_and_identity(tmp_path):
+    repo = store.Store("org", "env", local_path=tmp_path / "undo.db")
+
+    def stage(tx):
+        tx.prefetch(store.lookup("document", "a", identity=tuple(map(store.fingerprint, [1, 2]))))
+        first = tx.add("document", "a", identity=1)
+        with pytest.raises(store.Fault, match="bad_input"), tx.savepoint():
+            tx.change("document", first, state="changed")
+            tx.add("document", "a", identity=2)
+            raise store.Fault(422, "bad_input")
+        assert tx.find("document", "a", 1) == first
+        assert tx.find("document", "a", 2) is None
+        return [first, tx.add("document", "a", identity=2)]
+
+    expected = repo.transact(stage)
+    assert repo.transact(lambda tx: tx.rows("document", "a")) == expected
+
+
+def test_scoped_item_window_and_progress_use_bounded_sdk_reads(tmp_path, monkeypatch):
+    repo = store.Store(str(uuid4()), str(uuid4()), local_path=tmp_path / "list.db")
+    source = str(uuid4())
+
+    def populate(tx):
+        tx.add("batch", "a", key="batch")
+        for scope, parent in [("a", "batch"), ("b", "batch"), ("a", "other")]:
+            for n in range(10):
+                tx.add(
+                    "batch_item",
+                    scope,
+                    parent=parent,
+                    key=f"{scope}-{parent}-{n}",
+                    state="completed" if n else "failed",
+                    ordinal=10 - n,
+                    sequence=n or None,
+                )
+
+    repo.transact(populate)
+    sizes = []
+
+    def read(statement):
+        for dialect in ("postgresql", "sqlite"):
+            query = store.compile_sqlalchemy_statement(
+                statement, dialect=dialect, data_source_uid=source, operation="select"
+            ).statement
+            if dialect == "postgresql" and "row_number" in query.sql:
+                assert " AS JSON)" in query.sql and "->>" in query.sql
+        with repo.engine.connect() as conn:
+            page = list(conn.exec_driver_sql(query.sql, tuple(query.parameters)).mappings())
+        sizes.append(len(page))
+        return page
+
+    monkeypatch.setattr(repo, "read", read)
+    batch = store.lookup("batch", "a", uid="batch")
+    counts = store.lookup("batch_item", "a", parent="batch", count_states=True)
+    assert repo.transact(lambda tx: tx.summary(counts), preload=(batch, counts)) == {
+        "failed": 1,
+        "completed": 9,
+    }
+
+    def window(cursor, state="completed"):
+        page = store.lookup(
+            "batch_item", "a", parent="batch", state=state, window=store.ItemWindow(True, 2, cursor)
+        )
+        return set(repo.transact(lambda tx: tx.summary(page), preload=(batch, page)))
+
+    assert window("a-batch-3") == {f"a-batch-{i}" for i in (3, 4, 5, 6)}
+    for cursor in ("a-other-3", "b-batch-3", "a-batch-0", "unknown"):
+        assert not window(cursor)
+    assert sizes == [3, 5, 1, 1, 1, 1]
+    history = store.lookup(
+        "batch", "a", window=store.HistoryWindow(25, "batch", ("purchase-review",))
+    )
+    assert not repo.transact(lambda tx: tx.summary(history))
+    assert repo.operations("a") == dict(
+        states={}, tokens=0, unresolved=0, failed_cleanup=0, oldest_wait_seconds=0
+    )
 
 
 def test_authorized_folders_and_host_allowlist():
@@ -199,6 +332,10 @@ def test_private_storage_contract(monkeypatch):
     ref = vault.put(b"payload")
     assert vault.get(ref) == b"payload"
     vault.delete(ref)
+    key = str(uuid4())
+    assert vault.put(b"result", result_key=key) == key
+    assert vault.find_result(key) == (key, b"result")
+    vault.delete(key)
     assert not objects
 
 
@@ -213,7 +350,7 @@ def test_secret_must_match_environment(monkeypatch):
     monkeypatch.setattr(
         "src.document_intelligence.runtime.Secret.get",
         lambda **kw: SimpleNamespace(
-            organization_environment_uid=env, value=SecretStr('{"grant":1}')
+            name="test", organization_environment_uid=env, value=SecretStr('{"grant":1}')
         ),
     )
     assert read_setting("test", env) == {"grant": 1}
@@ -298,3 +435,72 @@ def test_grant_uid_only_cache_reloads_value_and_fails_closed(monkeypatch):
     with pytest.raises(store.Fault, match="settings_unavailable"):
         grants()
     assert calls == ["lookup", "grant", "grant"]
+
+
+def test_predicted_write_loses_to_external_change(tmp_path):
+    repo = store.Store(str(uuid4()), str(uuid4()), local_path=tmp_path / "local.db")
+    row = repo.transact(lambda tx: tx.add("batch", "a", state="queued"))
+    key = row["uid"]
+
+    def stage(tx):
+        tx.change("batch", tx.get("batch", "a", key), state="running")
+        return tx.successor()
+
+    prediction = repo.transact(stage)
+    repo.transact(lambda tx: tx.change("batch", tx.get("batch", "a", key), state="cancelled"))
+    seen = []
+
+    def advance(tx):
+        current = tx.get("batch", "a", key)
+        seen.append(current["state"])
+        store.require(current["state"] == "running", 409, "cancelled")
+        tx.change("batch", current, state="completed")
+
+    with pytest.raises(store.Fault, match="cancelled"):
+        repo.transact(advance, first=prediction)
+    assert seen == ["running", "cancelled"]
+    prediction = repo.transact(stage)
+    repo.transact(lambda tx: tx.change("batch", tx.get("batch", "a", key), state="cancelled"))
+    assert (
+        repo.transact(lambda tx: tx.get("batch", "a", key), first=prediction)["state"]
+        == "cancelled"
+    )
+
+
+def test_pinned_settings_and_grants_never_fall_back_to_name(monkeypatch):
+    from types import SimpleNamespace
+
+    from pydantic import SecretStr
+
+    from src.document_intelligence.runtime import Secret, hosted_grants, read_setting
+
+    calls = []
+    grants = SimpleNamespace(
+        uid="grant",
+        name="DOCUMENT_INTELLIGENCE_GRANTS",
+        organization_environment_uid="env",
+        value=SecretStr('{"subject":1}'),
+    )
+    settings = SimpleNamespace(
+        uid="settings",
+        name="settings",
+        organization_environment_uid="env",
+        value=SecretStr('{"DI_ENVIRONMENT_UID":"env"}'),
+    )
+
+    def get(uid, **kwargs):
+        calls.append(uid)
+        return grants if uid == "grant" else settings
+
+    monkeypatch.setattr(Secret, "get_by_uid", get)
+    monkeypatch.setattr(Secret, "get", lambda **kwargs: pytest.fail("unexpected discovery"))
+    assert read_setting("settings", secret_uid="settings")["DI_ENVIRONMENT_UID"] == "env"
+    read = hosted_grants("env", "grant")
+    assert read() == {"subject": 1}
+    grants.value = SecretStr("{}")
+    assert read() == {}
+    grants.uid = "replacement"
+    for _ in range(2):
+        with pytest.raises(store.Fault, match="settings_unavailable"):
+            read()
+    assert calls == ["settings", "grant", "grant", "grant", "grant"]

@@ -1,10 +1,11 @@
 """Recover interrupted work, withhold uncertain launches, retire expired data."""
 
 import time
+from collections import Counter
 
 from mainsequence.client import InferenceClient, JobRun
 
-from .coordination import ACTIVE, lease_expiry
+from .coordination import ACTIVE, BATCH_SLOTS, lease_expiry
 from .service import BATCH_END
 from .store import Fault, lookup
 from .worker import BatchWorker, launch
@@ -13,7 +14,7 @@ from .worker import BatchWorker, launch
 def recover(svc):
     now = time.time()
     rows = svc.store.transact(lambda tx: tx.rows("batch", None, state=(*ACTIVE, "queued")))
-    seen = set()
+    busy = Counter(b["scope"] for b in rows if b["details"].get("launch"))
     ready = []
     for b in rows:
         key = b["uid"]
@@ -93,13 +94,26 @@ def recover(svc):
                 ),
             ):
                 continue
+            busy[b["scope"]] -= 1
         if d.get("due", 0) <= now:
-            ready.append((b["scope"] in seen, b["created"], key))
-            seen.add(b["scope"])
-    for _, _, key in sorted(ready):
+            ready.append(b)
+    # Count occupied slots in each caller's rotation. Reserve atomically in
+    # launch() as before, but avoid one futile read per queued batch when full.
+    free = BATCH_SLOTS - busy.total()
+    rank = busy.copy()
+    order = []
+    for b in ready:
+        scope = b["scope"]
+        order.append((rank[scope], b["created"], b["uid"]))
+        rank[scope] += 1
+    for _, _, key in sorted(order):
         try:
             if svc.job_uid:
-                launch(svc, key)
+                if free <= 0:
+                    break
+                batch = launch(svc, key)
+                if batch["details"].get("launch"):
+                    free -= 1
             else:
                 BatchWorker(svc, key).execute()
         except Fault as exc:
@@ -149,6 +163,7 @@ def cleanup(svc):
                 if kind in ("operation", "audit_event"):
                     tx.remove(kind, fresh)
                     return
+                clear = [*keys, "single_artifact_uid"] if kind == "batch" else keys
                 if kind == "result":
                     run = tx.get("extraction", row["scope"], row["parent"])
                     tx.change("extraction", run, state="expired", stage="expired")
@@ -157,7 +172,7 @@ def cleanup(svc):
                     fresh,
                     state=None if kind == "batch" else "purged",
                     purged_at=now,
-                    **{k: None for k in keys},
+                    **{k: None for k in clear},
                 )
                 tx.add("audit_event", row["scope"], parent=row["uid"], action="purge", code="ok")
 
@@ -207,19 +222,30 @@ def cleanup(svc):
                     "batch_item", tx.get("batch_item", item["scope"], item["uid"]), state="expired"
                 )
             )
-    # In-flight objects are never candidates. A run's lease and admission time
-    # are both much shorter than the grace period.
-    candidates = [key for key, created in svc.vault.objects() if created < now - 86400]
+    # Inventory first, then resolve published references and outstanding
+    # intents at one revision. A lost upload reply may leave only the key.
+    candidates = {ref: key for ref, created, key in svc.vault.objects() if created < now - 86400}
     if candidates:
-        refs = svc.store.transact(
-            lambda tx: {
+
+        def protected(tx):
+            refs = {
                 r["details"].get(k)
                 for name in ("input_copy", "result", "batch")
                 for r in tx.rows(name, None)
                 for k in ("ref", "source_ref", "membership_ref")
             }
-        )
-        for key in set(candidates) - refs:
+            active = {
+                run["details"]["result_key"]
+                for run in tx.rows("extraction", None, state="running")
+                if run["details"].get("dispatching") and run["details"].get("result_key")
+            }
+            return refs, active
+
+        refs, active = svc.store.transact(protected)
+        for key, object_key in candidates.items():
+            # Older API listings lack the key. Defer ambiguous deletions.
+            if key in refs or object_key in active or (object_key is None and active):
+                continue
             try:
                 svc.vault.delete(key)
                 count += 1

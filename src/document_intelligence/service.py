@@ -10,7 +10,7 @@ from .contracts import BASE
 from .coordination import SLOTS, reserve_launch
 from .native_pdf import MAX_BYTES
 from .purchase import sha256
-from .store import Fault, canonical, fingerprint, lookup, require
+from .store import Fault, ParentOf, canonical, fingerprint, lookup, require
 
 TERMINAL = {"completed", "failed", "cancelled", "needs_review", "expired"}
 BATCH_END = {"completed", "partial", "failed", "cancelled"}
@@ -125,6 +125,33 @@ def verify_bytes(raw, meta):
     return info["page_count"]
 
 
+def settings_reads(spec):
+    return (
+        lookup("policy_revision", CONFIG, identity=fingerprint(spec["policy"])),
+        lookup("profile_revision", CONFIG, state="published"),
+        lookup("binding_revision", CONFIG, state="published"),
+        SLOTS,
+    )
+
+
+def receipt_reads(scope, operation, key):
+    identity = fingerprint([operation, key])
+    return (
+        lookup("operation", scope, identity=identity),
+        lookup("batch", scope, uid=ParentOf("operation", identity=identity)),
+    )
+
+
+def current_receipt(tx, scope, previous, digest):
+    require(previous["details"]["digest"] == digest, 409, "idempotency_conflict")
+    receipt = previous["details"]["receipt"]
+    if previous["parent"] and receipt.get("batch_uid"):
+        batch = tx.get("batch", scope, receipt["batch_uid"])
+        if batch["details"].get("launch") or batch["state"] in BATCH_END:
+            return dict(receipt, _reserved=(batch, None, None))
+    return receipt
+
+
 class Service:
     def __init__(
         self,
@@ -177,13 +204,13 @@ class Service:
         def commit(tx):
             previous = tx.find("operation", p.scope, [operation, key])
             if previous:
-                require(previous["details"]["digest"] == request_hash, 409, "idempotency_conflict")
-                return previous["details"]["receipt"]
+                return current_receipt(tx, p.scope, previous, request_hash)
             result = fn(tx)
             tx.add(
                 "operation",
                 p.scope,
                 identity=[operation, key],
+                parent=result["batch_uid"] if ("batch", result.get("batch_uid")) in tx.new else "",
                 digest=request_hash,
                 receipt=result,
                 expires=time.time() + 7 * 86400,
@@ -202,7 +229,7 @@ class Service:
             batch_uid = result.get("batch_uid")
             if self.job_uid and ("batch", batch_uid) in tx.new:
                 b = tx.get("batch", p.scope, batch_uid)
-                return dict(result, _reserved=reserve_launch(tx, self, b))
+                return dict(result, _reserved=(*reserve_launch(tx, self, b), tx.successor()))
             return result
 
         return self.store.transact(commit, preload=preload, first=first)
@@ -234,18 +261,20 @@ class Service:
                 r["details"]["ref"]: r["details"]["config"]
                 for r in tx.rows("profile_revision", CONFIG, state="published")
             }
+            bindings = {
+                r["details"]["ref"]: r["details"]["config"]
+                for r in tx.rows("binding_revision", CONFIG, state="published")
+            }
             policies = []
             for row in tx.rows("policy_revision", CONFIG, state="published"):
                 d = row["details"]
                 cfg = d["config"]
-                b = tx.find("binding_revision", CONFIG, cfg["binding"])
                 purposes = sorted(p.purposes.intersection(cfg["purposes"]))
                 if (
                     "submit" in p.roles
                     and p.permits_policy(d["ref"])
                     and purposes
-                    and b
-                    and b["state"] == "published"
+                    and cfg["binding"] in bindings
                     and set(cfg["profiles"]) <= profiles.keys()
                 ):
                     policies.append(
@@ -256,7 +285,7 @@ class Service:
                             media=cfg["media"],
                             max_pages=cfg["max_pages"],
                             max_bytes=cfg["max_bytes"],
-                            mode=b["details"]["config"]["mode"],
+                            mode=bindings[cfg["binding"]]["mode"],
                         )
                     )
             return dict(
@@ -272,7 +301,13 @@ class Service:
                 max_bytes=MAX_BYTES,
             )
 
-        return self.store.transact(read)
+        return self.store.transact(
+            read,
+            preload=tuple(
+                lookup(kind, CONFIG, state="published")
+                for kind in ("profile_revision", "policy_revision", "binding_revision")
+            ),
+        )
 
     def new_batch(self, tx, p, cfg, source_ref=None, total=None):
         return tx.add(
@@ -345,6 +380,7 @@ class Service:
                 or info["expires"] <= time.time()
             ):
                 continue
+            batch = tx.get("batch", p.scope, batch["uid"])
             sequence = batch["details"]["sequence"] + 1
             tx.add(
                 "batch_item",
@@ -361,7 +397,7 @@ class Service:
             )
             tx.change("batch", batch, sequence=sequence)
             return
-        self.start_run(tx, p, version, cfg, batch, ordinal)
+        return self.start_run(tx, p, version, cfg, batch, ordinal)
 
     def enqueue(self, p, idem, body, preview=None, match=None):
         spec = body.data()
@@ -382,7 +418,15 @@ class Service:
                 self.start_run(tx, p, tx.get("document_version", p.scope, spec["version_uid"]), cfg)
             )
 
-        return self.mutate(p, idem, "extraction:" + (preview or ""), [spec, match], new)
+        operation = "extraction:" + (preview or "")
+        reads = [
+            *receipt_reads(p.scope, operation, idem),
+            *settings_reads(spec),
+            lookup("document_version", p.scope, uid=spec["version_uid"]),
+        ]
+        if preview:
+            reads.append(lookup("policy_revision", CONFIG, uid=preview))
+        return self.mutate(p, idem, operation, [spec, match], new, preload=reads)
 
     def admit_batch(self, p, idem, body):
         spec = body.data()
@@ -403,21 +447,12 @@ class Service:
                 "artifacts_disabled",
             )
         require(idem and len(idem) <= 128, 422, "idempotency_key_required")
-        reads = (
-            lookup("operation", p.scope, identity=fingerprint(["batch", idem])),
-            lookup("policy_revision", CONFIG, identity=fingerprint(spec["policy"])),
-            lookup("profile_revision", CONFIG, state="published"),
-            lookup("binding_revision", CONFIG, state="published"),
-            SLOTS,
-        )
+        reads = (*receipt_reads(p.scope, "batch", idem), *settings_reads(spec))
 
         def preflight(tx):
             previous = tx.find("operation", p.scope, ["batch", idem])
             if previous:
-                require(
-                    previous["details"]["digest"] == fingerprint(spec), 409, "idempotency_conflict"
-                )
-                return previous["details"]["receipt"], None
+                return current_receipt(tx, p.scope, previous, fingerprint(spec)), None
             settings(tx, p, spec)
             return None, tx
 
@@ -431,7 +466,7 @@ class Service:
 
         return self.mutate(p, idem, "batch", spec, create, preload=reads, first=snapshot)
 
-    def stage(self, p, meta, upload):
+    def stage(self, p, meta, upload, *, persist=True):
         src = meta["input"]
         if src["kind"] == "artifact":
             require(upload is None and self.artifacts, 422, "artifact_unavailable")
@@ -440,9 +475,10 @@ class Service:
             require(upload is not None, 422, "file_required")
             raw = upload
         count = verify_bytes(raw, meta)
-        return self.vault.put(raw), count
+        return (self.vault.put(raw) if persist else None), count
 
     def save_copy(self, tx, p, version, meta, ref):
+        require(ref, 410, "input_expired")
         d = version["details"]
         require(
             all(meta[k] == d[k] for k in ("content_sha256", "media_type", "byte_length")),
@@ -523,25 +559,53 @@ class Service:
         spec = meta.get("extraction")
         if spec:
             p.allow("submit", spec["purpose"])
-        if copy_id:
-            existing = self.store.transact(lambda tx: tx.get("document_version", p.scope, copy_id))
-            require(existing["parent"] == doc_id, 404, "not_found")
-            self.authorize_source(p, existing["details"].get("origin_artifact_uid"))
         operation = f"version/{doc_id}/{copy_id or ''}"
-        self.store.transact(lambda tx: tx.get("document", p.scope, doc_id))
+        require(idem and len(idem) <= 128, 422, "idempotency_key_required")
+        reads = [
+            *receipt_reads(p.scope, operation, idem),
+            lookup("document", p.scope, uid=doc_id),
+            lookup("document_version", p.scope, uid=copy_id)
+            if copy_id
+            else lookup(
+                "document_version", p.scope, identity=fingerprint([doc_id, meta["source_revision"]])
+            ),
+        ]
+        if spec:
+            reads.extend(settings_reads(spec))
+
+        def preflight(tx):
+            tx.get("document", p.scope, doc_id)
+            origin = None
+            if copy_id:
+                existing = tx.get("document_version", p.scope, copy_id)
+                require(existing["parent"] == doc_id, 404, "not_found")
+                origin = existing["details"].get("origin_artifact_uid")
+            previous = tx.find("operation", p.scope, [operation, idem])
+            if previous:
+                return current_receipt(tx, p.scope, previous, fingerprint(meta)), origin, None
+            if spec:
+                settings(tx, p, spec)
+            return None, origin, tx
+
         if raw is not None:
             require(
                 sha256(raw) == meta["content_sha256"] and len(raw) == meta["byte_length"],
                 409,
                 "input_mismatch",
             )
-        previous = self.replay(p, idem, operation, meta)
+        previous, origin, snapshot = self.store.transact(preflight, preload=reads)
+        source = meta["input"].get("artifact_uid")
+        if origin != source:
+            self.authorize_source(p, origin)
         if previous:
-            self.authorize_source(p, meta["input"].get("artifact_uid"))
+            self.authorize_source(p, source)
             return previous
-        if spec:
-            self.store.transact(lambda tx: settings(tx, p, spec))
-        ref, count = self.stage(p, meta, raw)
+        # A distinct delivery of an existing revision still verifies the exact
+        # bytes. register() cannot attach another copy to that immutable version.
+        known = not copy_id and snapshot.find(
+            "document_version", p.scope, [doc_id, meta["source_revision"]]
+        )
+        ref, count = self.stage(p, meta, raw, persist=not known)
 
         def write(tx):
             doc = tx.get("document", p.scope, doc_id)
@@ -561,7 +625,7 @@ class Service:
                 )
             return result
 
-        return self.mutate(p, idem, operation, meta, write)
+        return self.mutate(p, idem, operation, meta, write, preload=reads, first=snapshot)
 
     def authorize_source(self, p, key):
         if key:
@@ -601,25 +665,33 @@ class Service:
                 raise Fault(202, "result_pending")
             require(run["state"] != "expired", 410, "result_expired")
             require(run["details"].get("result_uid"), 404, "result_unavailable")
-            related = [
-                lookup("result", p.scope, uid=run["details"]["result_uid"]),
-                lookup("document_version", p.scope, uid=run["parent"]),
-            ]
-            if citation:
-                related.append(lookup("input_copy", p.scope, parent=run["parent"]))
-            tx.prefetch(*related)
-            d = tx.get("result", p.scope, run["details"]["result_uid"])["details"]
+            result = tx.get("result", p.scope, run["details"]["result_uid"])
+            require(result["parent"] == key, 409, "result_mismatch")
+            d = result["details"]
             require(d["expires"] > time.time() and d["ref"], 410, "result_expired")
             v = tx.get("document_version", p.scope, run["parent"])
             audit(tx, p, role, key)
             copy = tx.get("input_copy", p.scope, v["details"]["copy_uid"]) if citation else None
             return d, v, copy
 
-        d, v, copy = self.store.transact(load)
-        self.authorize_source(p, v["details"].get("origin_artifact_uid"))
+        version_key = ParentOf("extraction", uid=key)
+        reads = [
+            lookup("extraction", p.scope, uid=key),
+            lookup("result", p.scope, parent=key),
+            lookup("document_version", p.scope, uid=version_key),
+        ]
+        if citation:
+            reads.append(lookup("input_copy", p.scope, parent=version_key))
+        d, v, copy = self.store.transact(load, preload=reads)
+        if citation:
+            raw = self.original(p, v, copy)
+        else:
+            self.authorize_source(p, v["details"].get("origin_artifact_uid"))
         data = self.vault.get(d["ref"])
         require(sha256(data) == d["digest"], 409, "result_digest_mismatch")
         payload = json.loads(data)
+        if payload.get("schema_version") == "private-result@1":
+            payload = payload["result"]
         require(
             payload["run_uid"] == key
             and payload["version_uid"] == v["uid"]
@@ -630,7 +702,9 @@ class Service:
             "result_mismatch",
         )
         if citation:
-            return engine.replay_evidence(self.original(p, v, copy), payload, citation)
+            if isinstance(citation, list):
+                return engine.replay_many(raw, payload, citation)
+            return engine.replay_evidence(raw, payload, citation)
         return payload
 
     def batch(self, tx, p, key, role="read"):
@@ -639,12 +713,11 @@ class Service:
         return batch
 
     def progress(self, p, key):
+        states = lookup("batch_item", p.scope, parent=key, count_states=True)
+
         def read(tx):
             batch = self.batch(tx, p, key)
-            items = tx.rows("batch_item", p.scope, parent=key)
-            counts = {}
-            for item in items:
-                counts[item["state"]] = counts.get(item["state"], 0) + 1
+            counts = tx.summary(states)
             executions = tx.rows("batch_execution", p.scope, parent=key)
             return dict(
                 **batch_view(batch),
@@ -661,7 +734,7 @@ class Service:
             read,
             preload=(
                 lookup("batch", p.scope, uid=key),
-                lookup("batch_item", p.scope, parent=key),
+                states,
                 lookup("batch_execution", p.scope, parent=key),
             ),
         )

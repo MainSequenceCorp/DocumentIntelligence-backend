@@ -8,7 +8,8 @@ are in this repository. Local tests processed 80 distinct synthetic Artifact IDs
 including a revoked item. The production recovery schedule started real
 JobRuns. A manually started cleanup Job read the private listing through its
 own workload identity. See [operations](../operations/README.md#verification-boundary)
-for qualification of the extraction path.
+for qualification of the extraction path. [ADR 0005](0005-extraction-call-budget.md) defines the
+local changes for bulk registration, guarded writes and evidence reads.
 
 ## Hosted storage decision
 
@@ -104,8 +105,12 @@ resumes at the saved stage. The batch UID and URLs stay fixed across launches.
    under verified caller authority, constrained by its own grants. Require an
    explicitly authorized Bucket and normalized folder boundary. Paginate every
    level, visit subfolders only when requested and ignore folder markers.
-   Persist a private traversal checkpoint and upsert candidates by batch and
-   Artifact UID. Discard signed links. Never log paths or place them in Job
+   Collect subfolders on every page, visit each authorized prefix once and
+   skip folder markers. A denied or interrupted subtree marks coverage partial
+   and leaves other discovered branches eligible. Deduplicate observed
+   Artifact UIDs before applying the 1,000-member cap. Freeze membership
+   with the worker claim before reading originals. Use the opaque UID for one candidate and
+   a private membership object for a larger listing. Discard signed links. Never log paths or place them in Job
    arguments. External drives and mailboxes remain connector responsibilities.
 3. **Freeze.** Verify each accessible file under a current grant. Pin a trusted
    immutable revision or take a short-lived, verified private snapshot under the
@@ -142,6 +147,21 @@ resumes at the saved stage. The batch UID and URLs stay fixed across launches.
    batch or extraction request. Only published results are reusable in v1.
    Independent in-flight admissions can each incur cost. Never merge different Artifacts by hash.
 
+Register all captured members of a prefix or manifest in one guarded
+transaction. The current contract accepts up to 1,000 manifest entries.
+A longer prefix reports partial coverage. Bulk insert one set of rows per
+table and seal the batch when the last observed member has an outcome.
+If the worker reaches its time limit partway through capture, commit the
+captured prefix and resume at the durable offset in the next JobRun. Never
+dispatch from an unsealed batch. A crash before commit can repeat file capture
+against the frozen membership. A crash after commit reuses the private copies.
+
+The same transaction can reserve dispatch for the first two prepared inputs.
+All remaining eligible inputs stay queued. An interrupted worker puts at most
+the occupied slots at risk of an unknown dispatch. Wait for commit before
+contacting the model. The API verifies a private result write
+by decrypting the object and returning its readback digest before publication.
+
 Discovery failure on one file produces an item outcome without a model call.
 A bounded retry resumes the recorded checkpoint. If a folder cannot be fully
 enumerated, report `coverage = "partial"` separately from the observed item
@@ -160,18 +180,26 @@ the same scheduler with a one-item batch and preserve the original API receipt.
 | Event | Initial behavior |
 | --- | --- |
 | New batch | Reserve an available slot in the admission transaction. After commit call [`Job.run_job`](https://github.com/mainsequence-sdk/mainsequence-sdk/blob/a81c67dc6746c826f6cc921ff50f1300f05fdda9/mainsequence/client/models_helpers.py#L405-L451) with `command_args=["--batch-uid", batch_uid, "--launch-uid", launch_uid]`. Allow up to five seconds for the launch response. Persist the returned `job_run_uid`. Never wait for the extraction. |
-| Active work | One active JobRun per batch, up to two documents concurrently per JobRun and two active batches per organization in each Environment. Refill a free slot immediately. Claim the oldest eligible batch per caller in rotation. Limit further by policy, budget and available platform capacity. |
+| Active work | One active JobRun per batch, up to two documents concurrently per JobRun and two active batches per organization in each Environment. Publish each verified result without waiting for a peer. Assign its free slot in that commit. Claim the oldest eligible batch per caller in rotation. Limit further by policy, budget and available platform capacity. |
 | Worker ownership | Use 120-second renewable leases with a heartbeat every 30 seconds. Renew the execution row independently under [ADR 0004](0004-coordination-and-snapshots.md). Guard dispatch and publication by owner and increasing epoch. Limit slots across replicas with conditional MetaTables writes. A stale worker cannot publish. |
 | Recovery | Run `recover-batches` every minute in UTC. Reconcile launch intents, due retries, expired leases and known provider requests. Launch queued work when capacity permits. Use a 30-minute worker runtime and stop claiming new work two minutes before its deadline. Continue unfinished work in a successor JobRun. |
 | Backpressure | The inspected [inference service](https://github.com/Main-Sequence-Server-Side/tdag-django/blob/12ecf0621bf6fe26fcf462e5d0a76e2064079d91/docs/inference/recorded_conversations.md#persistence-and-limits) allows four active requests per organization across applications and Environments. A local slot does not reserve platform capacity. Honor retry hints on confirmed pre-admission throttling. Use bounded backoff with jitter and release the local slot while waiting. |
 
-These timing and concurrency values are pilot defaults to measure. Eighty files
-mean one batch and up to eighty independent model executions, with at most one
-per eligible document run. For a PDF, submit one verified original via
+These timing and concurrency values are pilot defaults to measure. N files
+mean one batch and up to N independent successful model executions. Each
+eligible run has its own authorization, reservation and recovery record. For a PDF, submit one verified original via
 `inference_pdf_part`. Apply the [native limits](0002-one-pass-visual-extraction.md#admission-limits-and-retention)
 per document. The eight-image cap applies only to image input. Keep separate
 documents in separate requests and reject a file that cannot fit in full.
 A provider failure never triggers another call with rendered pages.
+
+**Recovery scheduling.** Count occupied slots by caller partition, including
+unresolved launches. Give callers with fewer occupied slots priority, then
+order by admission time. Each additional waiting batch from the same caller
+takes the following round. Stop making launch requests when the two slots
+are occupied. Each actual reservation still rechecks global capacity in its
+guarded transaction. A full queue needs only the scheduler scan, apart from
+pagination, expired leases and reconciliation.
 
 **Uncertain launch.** Record the launch UID before calling the platform.
 Correlate the trusted JobRun identity at startup with the expected Job,
@@ -183,7 +211,8 @@ for operator review. Preserve every JobRun association.
 
 **Uncertain inference.** Before a provider call, persist an attempt and
 reserve cost. A replacement JobRun can change the platform's idempotency
-scope. Inspect the recorded request when available. Follow
+scope. Recover a verified private result first. Inspect the recorded request
+when a UID is available and the private result is absent. Follow
 [ADR 0002 recovery](0002-one-pass-visual-extraction.md#recovery-and-proof).
 An unknown outcome becomes `dispatch_unknown` with its reservation held.
 Never repeat an uncertain paid call. Recovering a committed result, polling
@@ -215,19 +244,31 @@ and Job outputs. The platform's recorded inference has its own retention policy.
 
 1. Validate the complete `document-result@v1` with its ordered segments,
    classifications, fields, repeated line items, confidence scores, citations
-   and provenance. Write it to an immutable private object unique to the
-   attempt. Verify its digest before publication. Keep the original and
+   and provenance. Store the JSON in a private `private-result@1` envelope
+   with a checksum over the attempt UID, opaque storage key and canonical
+   result. Bind the key in the same transaction that authorizes the attempt.
+   Verify readback against the original bytes before publication. Keep the original and
    derived images separate under their own retention policies.
 2. Recheck permissions, cancellation and the active lease epoch. In one
    guarded MetaTables transaction insert the `Result` metadata, finish the
    extraction and update the originating item with its publication sequence.
-   Readers can discover the payload only through a committed reference.
-   Keep inference and object storage operations outside the transaction.
+   Record the provider UID, settle usage and reserve the next prepared
+   input in this same transaction. The last publication
+   can close the batch and execution. Readers can discover the payload only
+   through a committed reference. Keep inference and object storage operations
+   outside the transaction.
 3. If the commit outcome is uncertain, read the run and its reference before
-   retrying. Reclaim a staged object only after confirming that its attempt
-   can no longer publish and no committed reference points to it. An authorized
-   batch links to a previously published compatible run in a separate guarded update and
-   assigns its own sequence without copying the payload.
+   retrying. An active attempt with an unpublished private object can be
+   recovered after verifying the scope, grant, source, checksum, run, version,
+   digest, settings, provider and lease. Both the current envelope and older
+   unwrapped results return the same public `document-result@v1`. Reclaim a
+   staged object only after confirming that its attempt can no longer publish
+   and no committed reference points to it. Cleanup checks the opaque object
+   key reserved by an active attempt as well as the returned storage reference.
+   A hosted Artifact has a distinct UID. An older listing without object keys
+   defers ambiguous deletions until there are no active keyed attempts. An authorized
+   batch links to a previously published compatible run during registration
+   and assigns its own sequence without copying the payload.
 
 At expiry, block access immediately and queue private object deletion.
 Retry failed cleanup and audit the outcome. After confirmed deletion, clear
@@ -270,7 +311,10 @@ Job visibility alone grants no document access.
 For `GET /api/document-intelligence/v1/extractions/{run_uid}/evidence/{citation_uid}/`,
 check evidence permission separately. Resolve the citation inside that run's
 verified private result, verify the original digest and page transform, and
-return only the authorized excerpt or crop. Neither read invokes the model.
+return only the authorized excerpt or crop. The sibling `POST evidence/`
+resolves multiple citation UIDs inside the same verified run under one
+authorization and one audit event. Any invalid ID rejects the entire set.
+Neither read invokes the model.
 
 A sealed batch with 73 completed, four needing review, two failed and one still
 running reports 80 total and 79 finished. When the last file succeeds, report

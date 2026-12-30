@@ -32,7 +32,11 @@ run ID, its own authorization and its own budget.
 An [Artifact batch](0003-batch-jobs-and-private-results.md) schedules many
 such runs. The one-call rule applies independently to each document.
 [ADR 0004](0004-coordination-and-snapshots.md) defines the durable dispatch
-and receipt checkpoints that prevent a metadata retry from repeating inference.
+and publication checks that prevent a metadata retry from repeating inference.
+[ADR 0005](0005-extraction-call-budget.md) combines metadata writes across
+documents. Each provider request still carries exactly one verified original
+or its ordered pages. A replacement worker checks the private result first,
+then a recorded provider UID if available.
 
 ### Pin the response schema to the selected fields
 
@@ -237,10 +241,25 @@ A replacement job can therefore cause a second charge even with the same key.
 If the prior outcome cannot be established, hold the reservation, report
 `dispatch_unknown` and suppress resubmission. Never switch providers to recover.
 
+Only prepared inputs with free slots receive intent. Registration starts
+the first slots. Publishing one verified JSON result can start the next slot.
+All provider and private storage requests occur outside retryable callbacks.
+The private JSON includes the provider UID. The normal path records that UID
+in MetaTables when publishing the verified result. An interrupted storage
+write can save a known UID separately. A successor checks the exact private
+object first and only polls the recorded request when no object exists.
+
+This removes a separate receipt write per response. It widens the interval
+in which an abrupt process death can require review. From intent until the
+private write or a separate error receipt becomes durable, the worker may
+have sent a request, received a response, or never sent the input. All three
+cases must be treated as ambiguous. Automatic recovery of every such response
+would need a platform lookup by the original attempt across JobRuns.
+
 | Synthetic acceptance case | Required evidence |
 | --- | --- |
 | Simple question | One platform completion without a session or supplied conversation ID. A second question receives no prior context. Verify history access and deletion separately. |
-| Native PDF | Send a single nine-page document part. Verify all five fields, the classification, source digest, page coverage and six evidence reads without another model call. |
+| Native PDF | Send a single nine-page document part. Verify all five fields, the classification, source digest, page coverage and six citations in one evidence request without another model call. |
 | Image-only input | Qualify the alternative with two images containing different pixel-only codes. Verify page order and crops in one recorded request. |
 | Whole document | The mixed PDF produces both expected segments in one call. Repeat with rotated and multilingual scans, repeated rows and a non-financial profile. Compare field precision, recall, crop accuracy, review rate, latency and cost against labeled fixtures. |
 | Denied or oversized document | Missing capability, revoked grant, ambiguous credential, policy mismatch or excess input produces zero provider calls. No OCR or vendor bypass runs. |

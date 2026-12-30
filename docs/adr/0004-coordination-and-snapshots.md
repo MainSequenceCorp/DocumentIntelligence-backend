@@ -2,7 +2,9 @@
 
 **Accepted · 30 December 2026** · Refines the physical implementation of
 [ADR 0001](0001-document-intelligence.md) and [ADR 0003](0003-batch-jobs-and-private-results.md).
-The v1 HTTP contract, private result format and Alembic revision 0001 stay unchanged.
+The original decision retained the v1 contract, private result format and
+Alembic revision 0001. [ADR 0005](0005-extraction-call-budget.md) revises the call budgets, enables
+guarded continuation and adds a v1 evidence read.
 
 ## Why change the store
 
@@ -29,12 +31,21 @@ configuration and recovery work uses shared operational records.
 
 The [store](../../src/document_intelligence/store.py) retains hits and misses
 inside one unit of work. It overlays pending changes for reads in that unit.
+The later decision allows positive rows and scoped quota counts to continue
+into a guarded mutation. Misses and scan results remain local to one unit.
 Read-only requests need no trailing guard round trip. A dependent lookup or
 another page must return the same business revision. Order pages by set and UID,
 up to 500 records per response. Retry a changed snapshot from the beginning.
+For progress, group item counts by state in SQL. For listing, constrain the
+cursor and page in the same scoped query as the batch. Neither projection
+can be used as a complete record set for a mutation.
 
 For business writes, conditionally advance the shared revision and apply the
-complete write set atomically. Keep this guard for invariants involving missing
+complete write set atomically. Use multi-row inserts and updates grouped by
+table. Updates bind each UID to its own mutable values within one scope.
+Check the affected row count on every grouped statement. A failed expectation
+rolls back the entire transaction. The 32-statement limit includes the guard
+and allows many rows per statement. Keep this guard for invariants involving missing
 rows, including capacity, uniqueness, cancellation, quota and result publication.
 Only known conflicts retry. Never repeat an upload, Job launch or model invocation
 in the retry callback. Keep source bytes, selectors, results, values and evidence
@@ -57,18 +68,24 @@ in private storage. MetaTables hold operational metadata and opaque references.
 
 ### Worker and recovery
 
-Freeze folder membership before reading files. Commit the final attachment
-with the sealed total and read the items in that snapshot. Each processing
+Freeze folder membership before reading files. Bulk register the captured
+set with the sealed total and keep the exact item IDs for guarded close.
+A gap in the worker's snapshot triggers a scoped refill of up to 100 upcoming
+inputs. The [call budget](0005-extraction-call-budget.md#scaling-across-documents)
+describes the fresh, unbuffered and recovery paths. Each processing
 checkpoint groups the batch, execution, relevant item, version, attempt, budget
 and exact configuration revisions as needed. Check delegation and source access
 at the external boundaries. Only the grants Secret UID can be reused. Every
 authorization reads its current value and verifies the name and Environment.
 
-Persist dispatch intent before inference and the recorded request ID before
-private result publication. After verification, publish the reference, settle
-usage, finish the extraction and update the item together. A single-item worker
-also closes its execution and batch in this commit. Larger batches close after
-both document threads have stopped. An unknown dispatch still requires review.
+Reserve the first prepared inputs with the entire registration. Include an
+opaque result key in each intent before inference. After private JSON readback,
+publish the reference, digest and provider UID, settle usage, finish the
+extraction and update the item together. This commit can authorize one next
+prepared input. The successful path needs no separate provider receipt write. Count all
+still-held reservations including earlier ones in the same transaction. Close
+the batch and execution with the last publication once all active tasks return.
+An unknown dispatch still requires review.
 
 Each launch has its own execution row. A heartbeat every 30 seconds uses one
 conditional update on the exact tenant, scope, batch and running launch. Its
@@ -82,9 +99,9 @@ whose recovery Job only understands the legacy expiry.
 
 ## Verification and limits
 
-The [HTTP regression](../../tests/test_service.py) counts SDK-equivalent reads
+The original [HTTP regression](../../tests/test_service.py) counted SDK-equivalent reads
 and transactions for one new Artifact, one active configuration and no conflicts.
-It budgets four calls for admission, two for replay, at most fifteen for the
+It budgeted four calls for admission, two for replay, at most fifteen for the
 worker before timed renewals, one each for progress and results listing, and
 at most three per audited result or evidence request. Count renewals and runtime
 context separately in hosted traces. [Platform tests](../../tests/test_platform.py)

@@ -81,7 +81,13 @@ def current(tx, p, cfg):
     require(p.permits_policy(cfg["policy_ref"]), 403, "policy_denied")
     if cfg["preview"]:
         p.allow("preview")
-    tx.prefetch(*(lookup(kind, CONFIG, uid=key) for kind, key in cfg["revision_uids"].items()))
+    tx.prefetch(
+        *(
+            lookup(kind, CONFIG, uid=key)
+            for kind, key in cfg["revision_uids"].items()
+            if (kind, key) not in tx.loaded
+        )
+    )
     for kind, key in cfg["revision_uids"].items():
         require(tx.get(kind, CONFIG, key)["state"] != "revoked", 403, "revision_revoked")
 

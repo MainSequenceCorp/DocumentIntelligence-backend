@@ -5,6 +5,7 @@ import time
 from .store import lookup
 
 LEASE = 120
+BATCH_SLOTS = 2
 ACTIVE = ("starting", "launch_unknown", "discovering", "running", "cancelling")
 SLOTS = lookup("batch", None, state=ACTIVE)
 
@@ -24,7 +25,7 @@ def reserve_launch(tx, svc, b):
     if b["details"].get("due", 0) > time.time():
         return b, None
     busy = [x for x in tx.rows("batch", None, state=ACTIVE) if x["details"].get("launch")]
-    if len(busy) >= 2:
+    if len(busy) >= BATCH_SLOTS:
         return b, None
     execution = tx.add(
         "batch_execution", b["scope"], parent=key, state="starting", job_uid=svc.job_uid

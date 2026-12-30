@@ -22,10 +22,11 @@ def verify(release_uid, batch_uid):
     info = ResourceRelease.get_by_uid(str(release_uid))
     assert info.code_repository_branch_uid == context.code_repository_branch_uid
 
-    def read(path, text=False):
+    def read(path, body=None):
         result = release.request(
-            "GET",
+            "POST" if body else "GET",
             BASE + path,
+            **({"json": body} if body else {}),
             timeout=(10, 90),
             ready_timeout=300,
             idempotent=True,
@@ -33,7 +34,7 @@ def verify(release_uid, batch_uid):
         )
         assert result.status_code == 200, (path, result.status_code)
         assert "no-store" in result.headers["cache-control"]
-        return result.text if text else result.json()
+        return result.json()
 
     url = f"batches/{batch_uid}/"
     progress = read(url)
@@ -66,6 +67,15 @@ def verify(release_uid, batch_uid):
     )
     assert set(segment["fields"]) == set(EXPECTED)
 
+    keys = [
+        c["citation_uid"]
+        for item in [*segment["fields"].values(), segment]
+        for c in item["citations"]
+    ]
+    items = read(run + "evidence/", {"citation_uids": keys})["items"]
+    assert [item["citation_uid"] for item in items] == keys
+    assert all(item["media_type"] == "text/plain" for item in items)
+    quotes = {item["citation_uid"]: item["text"] for item in items}
     seen = set()
 
     def evidence(citation):
@@ -76,7 +86,7 @@ def verify(release_uid, batch_uid):
         source = pages[citation["page"] - 1]
         start, end = citation["start"], citation["end"]
         assert 0 <= start < end <= len(source)
-        quote = read(run + "evidence/" + key + "/", text=True)
+        quote = quotes[key]
         assert quote == source[start:end]
         return quote
 

@@ -1,6 +1,6 @@
 # ADR 0006 · Scoped transaction guards and batch polling
 
-**Accepted · 31 December 2026.** This replaces the shared business revision
+**Implemented and deployed · 31 December 2026.** This replaces the shared business revision
 in [ADR 0004](0004-coordination-and-snapshots.md). The persistence and recovery
 boundaries and foreground call budget in [ADR 0005](0005-extraction-call-budget.md)
 remain in force.
@@ -158,6 +158,14 @@ check, lease refreshes, retries and SDK context separately. In the 80-document
 fixture, an independent partition write caused zero extra publication attempts.
 A competing write in the same partition caused exactly one. Both cases issued
 80 model requests.
+
+## Hosted result
+
+The [final nine-page comparison](../operations/README.md#final-publication-on-31-december-2026)
+used 18 MetaTables requests on `di-v0.1.8`, including three status reads and
+one runtime lookup. The eight foreground business calls matched the budget.
+No transaction was rejected. The first close occurred before a heartbeat was
+sent. Concurrent installations and both timer orders were exercised locally.
 
 ## Rollout
 

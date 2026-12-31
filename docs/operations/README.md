@@ -267,7 +267,7 @@ synthetic policy after verification.
 
 ## Verification boundary
 
-The current local build passed 132 offline tests. The locked SDK compiler
+The current local build passed 143 offline tests. The locked SDK compiler
 produced SQL for local execution. The benchmark uses simulated Jobs, Artifacts
 and inference. See [the timings](../adr/0005-extraction-call-budget.md#local-timing-on-metatables-01100)
 and [acceptance cases](../implementation-plan.md#local-acceptance-for-http-v1).
@@ -302,6 +302,85 @@ records the tenancy and the managed Azure rollout.
 | Private evidence | The [hosted verifier](../../tests/verify_hosted.py) matched all nine native page hashes and all six distinct citation spans against the synthetic original. The classification and five fields each had a successful evidence read in the audit trail. The attempt count remained one. |
 | Hosted validation stop, 2026-12-30 | On `di-v0.1.3` the same synthetic source returned a JobRun ID in 22.5 seconds and replayed in 7.4 seconds. The Job made one inference. Unrequested line fields triggered `field_invalid` and no result was published. There were 4 admission and 17 worker data requests, 1 runtime-context request and no conflicts. Exclude this incomplete run from the successful extraction comparison. |
 | Still unverified | Connector delegation, concurrent remote MetaTables performance, input revocation, provider retention and deletion, hosted iframe transport and real scan accuracy. |
+
+### Final publication on 31 December 2026
+
+Production [`di-v0.1.8`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/aeef27a74e283542c99c1600dcfd755ff391e257)
+passed all six workflow steps. The active API, site, extraction, recovery,
+cleanup and migration images matched the tag. The migration confirmed 0001,
+the scoped protocol remained active and the decoder and private storage probe passed.
+
+The three runs used the same synthetic 9,510-byte PDF, native model and credential,
+field order and single-call policy limits. Each used a fresh isolated installation.
+The [call log](hosted-calls.csv) contains only sanitized timing and route metadata.
+Count from submission through the last attempt check, excluding setup, readiness,
+post-run Job diagnostics, trace collection, the storage inspection and cleanup.
+Direct calls count API and worker dependencies. The seven nested dependencies
+of worker vault calls are excluded to keep the same counting boundary.
+
+| Metric | 0.1.6 shared guard | 0.1.7 scoped guards | 0.1.8 serialized close |
+| --- | ---: | ---: | ---: |
+| Submission to HTTP 202 in seconds | 24.14 | 16.83 | 17.52 |
+| Same-key replay in seconds | 2.93 | 2.92 | 3.55 |
+| Job execution in seconds | 70.58 | 67.11 | 63.53 |
+| Model request in seconds | 10.01 | 7.96 | 8.67 |
+| Submission to first private JSON in seconds | 105.66 | 90.41 | 90.33 |
+| Submission to six citations in seconds | 114.43 | 99.25 | 99.47 |
+| Submission through final attempt check in seconds | 118.04 | 103.25 | 103.33 |
+| Client HTTP requests | 14 | 8 | 8 |
+| Batch progress polls | 9 | 3 | 3 |
+| Rejected transactions | 2 | 1 | 0 |
+| Direct calls through first JSON | 73 | 56 | 50 |
+| Total direct calls | 81 | 64 | 58 |
+| MetaTables requests through first JSON | 29 | 19 | 15 |
+| Total MetaTables requests | 32 | 22 | 18 |
+| Total SQL statements reported by MetaTables | 149 | 117 | 101 |
+
+| Final run | Direct calls | MetaTables requests | SQL statements |
+| --- | ---: | ---: | ---: |
+| Admission and Job confirmation | 9 | 3 | 21 |
+| Worker including runtime context | 28 | 6 | 40 |
+| Same-key replay | 2 | 1 | 4 |
+| Three batch polls | 6 | 3 | 12 |
+| Private JSON and audit | 5 | 2 | 10 |
+| Six citations and audit | 6 | 2 | 10 |
+| Final attempt count | 2 | 1 | 4 |
+| **Total** | **58** | **18** | **101** |
+
+Admission and worker together used exactly **three business reads and five
+transactions**, plus one SDK context lookup. The other nine MetaTables requests
+were client observation and validation. Each avoided poll saved both a grant
+lookup and a status read. The final direct-call total includes 15 Secret, 11
+Artifact, two Bucket and three vault requests. Admission spent 5.86 seconds on
+MetaTables, 3.86 on Bucket and Artifact access, 4.29 on Job calls and 1.65 on
+the grant. Worker calls included 12.74 seconds on MetaTables, 11.76 on the
+vault, 9.66 on settings and grants, 4.96 on Bucket and Artifact access and
+8.67 on inference. The worker checked its Job identity once at startup.
+
+Submission began at 12:41:55.155 UTC. The replay returned batch
+`dc1ad0de-839b-496d-99de-bb4e93830d7b` and JobRun
+`c46dfa42-b5eb-4880-b229-d2139049c8a3` again. The worker published and
+closed at approximately 12:43:11 on the first attempt. The third progress
+response returned the link at 12:43:16.731, about six seconds later.
+The verifier immediately followed it for extraction
+`01b3baea-3541-4fb5-b523-bb5e4e508542`. There were no result list, item
+list or client JobRun requests during measurement.
+
+Page 1 supported the supplier invoice classification and `AFS-008461`.
+Page 9 supported `USD`, subtotal `840.00`, tax `67.20` and total `907.20`.
+All nine page hashes and all six citation offsets matched. One inference,
+one attempt, one result, one read audit and one evidence audit were present,
+without warnings. The encrypted private Artifact contained 3,402 bytes. No
+invoice values appeared in the inspected operational records. The test policy
+was disabled and the isolated grant and three temporary storage bindings
+were removed. The API returned 403 afterward.
+
+These are individual observations. Network and inference times varied.
+The final close began before the first timer write, so this trace contains
+no renewal. [ADR 0006](../adr/0006-scoped-guards-and-polling.md) records
+the controlled tests of both timer orderings and concurrent installations.
+A longer execution still needs renewals and a real competing mutation can
+still require a retry.
 
 ### Scoped guards on 31 December 2026
 

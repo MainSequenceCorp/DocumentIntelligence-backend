@@ -34,6 +34,13 @@ count every progress request and verify all evidence before inspecting JobRun.
 [Service issue 1](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/issues/1)
 was closed against the local fixture criteria. Use the [versioned HTTP contract](contracts/README.md)
 and [operator guide](operations/README.md) for the current implementation.
+The [scoped guard comparison](operations/README.md#final-publication-on-31-december-2026)
+on `di-v0.1.8` returned private JSON in 90.33 seconds and all six citations
+in 99.47 seconds. The measured 18 MetaTables requests included eight business
+data calls, one runtime context lookup and nine observer and verification
+calls. No transaction was rejected. The separate `di-v0.1.7` run exposed a
+worker renewal race that is covered by the final lease tests.
+
 The [direct read on di-v0.1.6](operations/README.md#direct-read-on-31-december-2026)
 returned the first result in 105.66 seconds and all six citations in
 114.43 seconds from submission. Two conflicts increased core MetaTables
@@ -50,7 +57,7 @@ and renewals.
 
 The implementation of [ADR 0005](adr/0005-extraction-call-budget.md) on
 `di-v0.1.5` passed 129 offline tests and processed one synthetic nine-page
-PDF in the Production Environment. Release `di-v0.1.6` passed **132 offline
+PDF in the Production Environment. Release `di-v0.1.8` passed **143 offline
 tests** on Python 3.13.14 with Main Sequence 9.0.58 and MetaTables 0.1.100.
 The hosted run exercised the new batch status fields. Larger batch tests remain local.
 
@@ -60,6 +67,7 @@ The hosted run exercised the new batch status fields. Larger batch tests remain 
 | Batch discovery | The 80-member recursive test covered paginated subfolders, a duplicate, a folder marker, a denied branch and a replacement during capture. It published 79 results, rejected the replacement and reported partial coverage. Only distinct Artifact IDs count toward 1,000. |
 | Durable progress | Capture resumed from a saved offset after a time slice. Crash tests cover both sides of registration and publication, lost upload acknowledgments, held unknown attempts and reuse of verified private results. A full scheduler queue required one read. |
 | Call counts | [Per-file timing](adr/0005-extraction-call-budget.md#local-timing-on-metatables-01100) measured 87 data calls for 80 inputs and 1,016 for 1,000 including four renewals and five refresh reads. The foreground budget is unchanged. |
+| Isolation and leases | Two overlapping installations used 16 calls with scoped guards and 20 with the legacy revision. Stale takeover or renewal failed. Both heartbeat orderings closed singleton and three-document batches without an additional read or retry. |
 | Observers | A single progress read returned the single-document link. The verifier read and checked both HTTP formats with JobRun lookups blocked. At 1,000 items one progress query and five listing queries returned all publications. A 25-run dashboard page and the scoped operations summary each used one read. |
 | Contract and site | The OpenAPI export, TypeScript drift check, theme audit and Vite build passed. Local browser checks verified the page-nine citation, role-specific controls and a stale edit from a second tab. |
 

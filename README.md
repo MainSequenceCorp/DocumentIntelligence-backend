@@ -17,9 +17,10 @@ for the 80- and 1,000-document runs.
 The [hosted verification record](docs/operations/README.md#verification-boundary)
 covers a nine-page synthetic invoice processed through the project's Production
 Environment on the development-stack backend, including the real JobRun,
-MetaTables and encrypted Artifacts. In the [direct read comparison](docs/operations/README.md#direct-read-on-31-december-2026)
-the client received the first private result in 105.66 seconds on `di-v0.1.6`,
-down from 202.17 seconds. Total MetaTables requests increased from 31 to 32.
+MetaTables and encrypted Artifacts. In the [latest comparison](docs/operations/README.md#final-publication-on-31-december-2026),
+`di-v0.1.8` returned private JSON in 90.33 seconds and all six citations in
+99.47 seconds. The run used 18 MetaTables requests, down from 32 on
+`di-v0.1.6`, with three polls and no rejected transactions.
 
 Use [batch status](docs/contracts/README.md#read-published-documents) to read
 results as they are published, even while the JobRun is running. The deployed

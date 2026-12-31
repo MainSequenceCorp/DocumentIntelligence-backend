@@ -5,12 +5,13 @@
 steps in [ADR 0003](0003-batch-jobs-and-private-results.md). The [hosted comparison](../operations/README.md#successful-hosted-runs-on-30-december-2026)
 covers one nine-page PDF on `di-v0.1.5`. Larger batches were measured locally.
 Release `di-v0.1.6` [verified the direct read from batch status](../operations/README.md#direct-read-on-31-december-2026)
-in Production on 31 December.
+in Production on 31 December. [ADR 0006](0006-scoped-guards-and-polling.md)
+defines the revisions used for prediction and the adaptive polling intervals.
 
 ## What we count
 
 One data call means one scoped MetaTables operation or one atomic transaction.
-A transaction may contain up to 32 statements including its guard. Count SDK
+A transaction may contain up to 32 statements including all guards. Count SDK
 runtime discovery, timed heartbeats, retries, status polling and verification
 separately. Count Job, Secret, Artifact and storage traffic separately too.
 

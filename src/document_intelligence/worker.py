@@ -113,6 +113,7 @@ def dispatch(svc, p, receipt):
     if "run_uid" in receipt:
         return dict(
             receipt,
+            retry_after=info["retry_after"],
             job_uid=info["job_uid"],
             job_run_uid=info["job_run_uid"],
             results_url=info["results_url"],
@@ -219,11 +220,11 @@ class BatchWorker:
             require(
                 not token and not d.get("launch") and d.get("due", 0) <= time.time(), 409, "not_due"
             )
-            require(
-                sum(bool(r["details"].get("owner")) for r in tx.rows("batch", None)) < BATCH_SLOTS,
-                429,
-                "capacity",
+            busy = sum(
+                bool(r["details"].get("owner")) for r in tx.rows("batch", None, capacity=True)
             )
+            require(busy < BATCH_SLOTS, 429, "capacity")
+            tx.free_slots = BATCH_SLOTS - busy
         return b
 
     def claim(self, tx, **changes):
@@ -314,7 +315,7 @@ class BatchWorker:
             lookup("batch", None, uid=self.key),
             lookup("batch_execution", None, uid=self.launch)
             if self.launch
-            else lookup("batch", None),
+            else lookup("batch", None, capacity=True),
             *(
                 lookup(kind, CONFIG, state="published")
                 for kind in ("binding_revision", "profile_revision", "policy_revision")

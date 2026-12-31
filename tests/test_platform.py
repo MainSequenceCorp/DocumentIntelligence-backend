@@ -9,7 +9,7 @@ from alembic.script import ScriptDirectory
 from metatables.migrations import alembic_config_for_provider
 from offline_metatables import bind_sqlite
 
-from src.document_intelligence import store
+from src.document_intelligence import guards, store
 from src.document_intelligence.access import authorize
 from src.document_intelligence.migrations import migration
 from src.document_intelligence.schema_v1 import GUARD, GUARD_ID, MODELS
@@ -45,9 +45,14 @@ def test_migration_and_guarded_sdk_transactions(tmp_path, monkeypatch):
         == 1
     )
     with pytest.raises(store.Conflict):
-        repository.commit(1, [GUARD.delete()])
+        repository.write([guards.advance(GUARD_ID, 1, "commit"), GUARD.delete()])
     with pytest.raises(sa.exc.IntegrityError):
-        repository.commit(3, [GUARD.insert().values(uid=GUARD_ID, revision=100)])
+        repository.write(
+            [
+                guards.advance(GUARD_ID, 3, "commit"),
+                GUARD.insert().values(uid=GUARD_ID, revision=100),
+            ]
+        )
     assert repository.read(sa.select(GUARD.c.revision))[0]["revision"] == 3
     repository.transact(lambda tx: tx.remove("document", tx.get("document", "scope", key)))
     assert repository.transact(lambda tx: tx.rows("document", None)) == []
@@ -141,10 +146,10 @@ def test_bulk_registration_and_updates_compile_offline(tmp_path, monkeypatch, si
     for n in range(size):
         row = snapshot.find("document", "a", n)
         snapshot.change("document", row, state="ready", ordinal=size - n)
-    repo.commit(snapshot.revision, snapshot.statements())
+    repo.commit(snapshot)
     assert counts[-1] == [1, size]
     with pytest.raises(store.Conflict):
-        repo.commit(snapshot.revision, snapshot.statements())
+        repo.commit(snapshot)
     rows = repo.transact(lambda tx: tx.rows("document", "a"))
     assert {r["identity"]: r["details"]["ordinal"] for r in rows} == {
         store.fingerprint(n): size - n for n in range(size)
@@ -368,9 +373,9 @@ def test_heartbeat_fences_stale_recovery_without_invalidating_business_snapshot(
     assert not business.rows("document", "a")
     repo.renew("a", "batch", token, 120)
     with pytest.raises(store.Conflict):
-        repo.commit(expiry.revision, expiry.statements())
+        repo.commit(expiry)
     business.add("document", "a")
-    repo.commit(business.revision, business.statements())
+    repo.commit(business)
     assert repo.transact(lambda tx: tx.get("batch_execution", "a", token))["state"] == "running"
     for scope, batch in (("other", "batch"), ("a", "different")):
         with pytest.raises(store.Conflict):
@@ -504,3 +509,113 @@ def test_pinned_settings_and_grants_never_fall_back_to_name(monkeypatch):
         with pytest.raises(store.Fault, match="settings_unavailable"):
             read()
     assert calls == ["settings", "grant", "grant", "grant", "grant"]
+
+
+def test_scoped_cutover_fences_legacy_and_competing_first_writer(tmp_path, monkeypatch):
+    database = "sqlite:///" + str(tmp_path / "rollout.db")
+    command.upgrade(alembic_config_for_provider(migration, sqlalchemy_url=database), "head")
+    bind_sqlite(monkeypatch, sa.create_engine(database), str(uuid4()))
+    repo = store.Store(str(uuid4()), str(uuid4()))
+    token = repo.transact(lambda tx: tx.add("batch_execution", "a", state="running"))["uid"]
+    with pytest.raises(store.Fault, match="active_executions"):
+        repo.activate_scoped_guards()
+    repo.transact(
+        lambda tx: tx.change(
+            "batch_execution", tx.get("batch_execution", "a", token), state="finished"
+        )
+    )
+    legacy = store.Unit(repo)
+    legacy.rows("document", "a")
+    legacy.add("document", "a")
+    repo.activate_scoped_guards()
+    with pytest.raises(store.Conflict):
+        repo.commit(legacy)
+    contenders = [store.Unit(repo), store.Unit(repo)]
+    for tx in contenders:
+        assert tx.rows("document", "a") == []
+        tx.add("document", "a", identity=1)
+    repo.commit(contenders[0])
+    with pytest.raises(store.Conflict):
+        repo.commit(contenders[1])
+    repo.activate_scoped_guards()
+    assert len(repo.transact(lambda tx: tx.rows("document", "a"))) == 1
+
+
+def test_partition_guards_across_staging_and_discovery(tmp_path):
+    repo = store.Store("org", "env", local_path=tmp_path / "scopes.db")
+    scope = store.fingerprint("installation")
+    key = repo.transact(lambda tx: tx.add("batch", scope))["uid"]
+
+    def stage():
+        tx = store.Unit(repo)
+        row = tx.get("batch", None, key)
+        tx.change("batch", row, state="running")
+        return tx
+
+    staged = stage()
+    repo.transact(lambda tx: tx.add("document", "other"))
+    repo.transact(lambda tx: tx.add("audit_event", scope))
+    repo.commit(staged)
+    first, second = stage(), stage()
+    repo.commit(first)
+    with pytest.raises(store.Conflict):
+        repo.commit(second)
+    with pytest.raises(store.Conflict):
+        second.rows("document", "other")
+    stale = stage()
+    repo.transact(lambda tx: tx.add("policy_revision", guards.CONFIG, state="revoked"))
+    with pytest.raises(store.Conflict):
+        repo.commit(stale)
+
+
+def test_capacity_uses_remaining_slots_and_rolls_back_rejections(tmp_path):
+    from types import SimpleNamespace
+
+    from src.document_intelligence.coordination import reserve_launch
+
+    repo = store.Store("org", "env", local_path=tmp_path / "capacity.db")
+    pending = []
+    for scope in ("a", "b", "c"):
+        tx = store.Unit(repo)
+        assert not tx.rows("batch", scope)
+        batch = tx.add("batch", scope, state="queued", epoch=0)
+        _, token = reserve_launch(tx, SimpleNamespace(job_uid="job"), batch)
+        assert token
+        pending.append(tx)
+    repo.commit(pending[0])
+    repo.commit(pending[1])
+    with pytest.raises(store.Conflict):
+        repo.commit(pending[2])
+    assert not repo.transact(lambda tx: tx.rows("batch", "c"))
+    assert len(repo.transact(lambda tx: tx.rows("batch_execution", None))) == 2
+
+    # A rejected partition check also rolls back the capacity increment.
+    tx = store.Unit(repo)
+    first = tx.rows("batch", "a")[0]
+    tx.change("batch", first, state="completed", launch=None)
+    repo.commit(tx)
+    for scope in ("c", "d"):
+        tx = store.Unit(repo)
+        tx.rows("batch", scope)
+        batch = tx.add("batch", scope, state="queued", epoch=0)
+        assert reserve_launch(tx, SimpleNamespace(job_uid="job"), batch)[1]
+        if scope == "c":
+            loser = tx
+    repo.transact(lambda tx: tx.add("document", "c"))
+    with pytest.raises(store.Conflict):
+        repo.commit(loser)
+    repo.commit(tx)
+
+
+def test_postgres_scoped_guard_compilation():
+    source = str(uuid4())
+    for revision in (0, 2):
+        request = store.compile_sqlalchemy_statements(
+            [guards.scoped("abc", revision, 3, increment=1)],
+            operation="update",
+            dialect="postgresql",
+            data_source_uid=source,
+        )
+        (statement,) = request.statements
+        assert statement.expect_rows == 1 and "FOR SHARE" in statement.sql
+        assert ("ON CONFLICT" in statement.sql) == (revision == 0)

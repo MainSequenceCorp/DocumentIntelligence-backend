@@ -11,6 +11,25 @@ cannot read new envelopes. Retain a compatible reader while any are live.
 Drain pending prefix
 discoveries before rollback to workers without singleton membership support.
 
+## Activating scoped guards
+
+After installing a release with [ADR 0006](../adr/0006-scoped-guards-and-polling.md)
+support, verify that every writer using this data source has been upgraded.
+Confirm the active API deployment and the four ready Job images match the
+intended commit. Drain old workers and maintenance Jobs. Use the authenticated
+operator SDK context for the target branch and Environment.
+
+```bash
+uv run --locked python -m jobs.activate_guards --environment "$ENVIRONMENT_UID" \
+  --deployment "$API_DEPLOYMENT_RUN_UID" --commit "$RELEASE_COMMIT"
+```
+
+The command checks the deployment and Job images and refuses the initial
+switch with live execution records. It verifies both roots after the atomic
+change. Repeating the command is safe. If a concurrent write rejects activation,
+check active workloads again before retrying. Do not deploy a legacy writer
+or restore the original guard after activation. Keep the migration at 0001.
+
 ## Local development
 
 Use Python 3.13 on Linux with `libseccomp.so.2`. Use Node 22.12+ or 24, npm 10+ and the checked-in locks. Keep the synthetic test store private. The decoder requires a separate process with CPU, memory, wall-time, pixel and output limits. Failure to load the syscall filter rejects the input.

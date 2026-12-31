@@ -1471,7 +1471,9 @@ def test_hosted_verifier_reads_publication_without_polling_job(stack, monkeypatc
 
     s.svc.launcher = launch
     spec = dict(SPEC, profile=profile, policy=policy, fields=list(EXPECTED))
-    receipt = upload(s, extraction=spec).json()
+    response = upload(s, extraction=spec)
+    receipt = response.json()
+    assert int(response.headers["Retry-After"]) == receipt["retry_after"] == 20
     key = receipt["batch_uid"]
     path = BASE + f"batches/{key}/"
     seen = []
@@ -1493,8 +1495,8 @@ def test_hosted_verifier_reads_publication_without_polling_job(stack, monkeypatc
         return res
 
     def advance(delay):
-        assert delay == 5 and len(launches) == 1
-        assert seen == [path]
+        assert delay == 20 and len(launches) == 1
+        assert seen == ([path] if legacy else [])
         BatchWorker(s.svc, key, launches[0][-1], job.uid).execute()
 
     def forbidden(*args, **kwargs):
@@ -1506,9 +1508,9 @@ def test_hosted_verifier_reads_publication_without_polling_job(stack, monkeypatc
     monkeypatch.setattr(verify_hosted.ResourceRelease, "get_by_uid", lambda uid: release)
     monkeypatch.setattr(verify_hosted, "get_code_repository_context", lambda: release)
     monkeypatch.setattr(verify_hosted, "time", SimpleNamespace(monotonic=lambda: 0, sleep=advance))
-    verify_hosted.verify(str(uuid4()), key)
+    verify_hosted.verify(str(uuid4()), key, initial_delay=0 if legacy else receipt["retry_after"])
     run = receipt["status_url"]
-    assert seen == [path, path] + ([path + "results/"] if legacy else []) + [
+    assert seen == [path] * (2 if legacy else 1) + ([path + "results/"] if legacy else []) + [
         run + "result/",
         run + "evidence/",
         run,
@@ -1727,7 +1729,7 @@ def test_artifact_call_budget(stack, monkeypatch, size, reopen):
     warm = {} if reopen else {"attempt": initial, "budget_reservation": initial}
     assert registrations == [
         {
-            "commit": 1,
+            "partition": 1,
             "batch": 1,
             "document": size,
             "document_version": size,
@@ -2398,7 +2400,8 @@ def test_bulk_reuse_preserves_unique_publication_order(stack):
         assert len(s.calls) == 3
 
 
-def test_external_revision_gap_refills_remaining_work_in_sets(stack, monkeypatch):
+@pytest.mark.parametrize("same_scope", [False, True])
+def test_external_revision_gap_refills_remaining_work_in_sets(stack, monkeypatch, same_scope):
     from functools import lru_cache
 
     from src.document_intelligence import engine
@@ -2407,7 +2410,8 @@ def test_external_revision_gap_refills_remaining_work_in_sets(stack, monkeypatch
     ids = [str(uuid4()) for _ in range(80)]
     receipt = prefix_batch(s, ids)
     repo = s.svc.store
-    reads, competing = [], []
+    scope = repo.transact(lambda tx: tx.get("batch", None, receipt["batch_uid"]))["scope"]
+    reads, competing, attempts = [], [], []
     read, write = repo.read, repo.write
     monkeypatch.setattr(engine, "decode", lru_cache(maxsize=3)(engine.decode))
 
@@ -2416,9 +2420,11 @@ def test_external_revision_gap_refills_remaining_work_in_sets(stack, monkeypatch
         return read(statement)
 
     def change_revision(steps):
-        if not competing and any(step.label == "result" for step in steps):
+        if any(step.label == "result" for step in steps):
+            attempts.append(True)
+        if not competing and attempts:
             competing.append(True)
-            repo.transact(lambda tx: tx.add("audit_event", "other"))
+            repo.transact(lambda tx: tx.add("document", scope if same_scope else "other"))
         write(steps)
 
     monkeypatch.setattr(repo, "read", observe)
@@ -2426,7 +2432,8 @@ def test_external_revision_gap_refills_remaining_work_in_sets(stack, monkeypatch
     result = BatchWorker(s.svc, receipt["batch_uid"]).execute()
     assert result["status"] == "completed" and competing
     assert len(set(s.calls)) == len(s.calls) == s.svc.artifacts.reads == 80
-    # Includes the competing audit's own guard read. No per-item fallback.
+    assert len(attempts) == 80 + int(same_scope)
+    # Includes the competing writer's own guard read. No per-item fallback.
     assert len(reads) <= 9
 
 

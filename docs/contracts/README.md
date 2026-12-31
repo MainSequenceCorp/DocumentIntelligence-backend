@@ -71,8 +71,12 @@ For `POST batches/`, follow the receipt's `status_url` to `GET batches/{batch_ui
 An upload with implicit extraction returns an extraction status URL instead.
 Read that run directly or use its `batch_uid` to retrieve batch status. Use the
 publication recorded by Document Intelligence to decide when to read.
-A JobRun can still be running when the result is available. Poll using
-`retry_after` seconds while work continues. JobRun IDs are for diagnostics.
+A JobRun can still be running when the result is available. Wait for the
+202 receipt's `Retry-After` before the first status request. Honor each
+subsequent `retry_after` in seconds while waiting for publication. The usual
+delay is 20 seconds for startup and discovery, 10 for running or queued work
+and 5 for other active transitions. Follow an available result link immediately.
+JobRun IDs are for diagnostics.
 
 | Batch status | Client action |
 | --- | --- |

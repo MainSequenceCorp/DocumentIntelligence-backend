@@ -7,7 +7,7 @@ from .store import lookup
 LEASE = 120
 BATCH_SLOTS = 2
 ACTIVE = ("starting", "launch_unknown", "discovering", "running", "cancelling")
-SLOTS = lookup("batch", None, state=ACTIVE)
+SLOTS = lookup("batch", None, state=ACTIVE, capacity=True)
 
 
 def lease_expiry(batch, execution):
@@ -24,9 +24,12 @@ def reserve_launch(tx, svc, b):
         return b, None
     if b["details"].get("due", 0) > time.time():
         return b, None
-    busy = [x for x in tx.rows("batch", None, state=ACTIVE) if x["details"].get("launch")]
+    busy = [
+        x for x in tx.rows("batch", None, state=ACTIVE, capacity=True) if x["details"].get("launch")
+    ]
     if len(busy) >= BATCH_SLOTS:
         return b, None
+    tx.free_slots = BATCH_SLOTS - len(busy)
     execution = tx.add(
         "batch_execution", b["scope"], parent=key, state="starting", job_uid=svc.job_uid
     )

@@ -17,12 +17,19 @@ from src.document_intelligence.responses import Result
 from src.document_intelligence.service import BATCH_END
 
 
-def wait_for_batch(read, batch_uid, timeout):
+def wait_for_batch(read, batch_uid, timeout, *, initial_delay=0):
     """Wait for DI publication. The platform may report a running Job for longer."""
     url = f"batches/{UUID(str(batch_uid))}/"
     deadline = time.monotonic() + timeout
+    delay = initial_delay
+    state = "accepted"
     while True:
+        if delay:
+            if time.monotonic() + delay > deadline:
+                raise TimeoutError(f"Batch {batch_uid} still {state}")
+            time.sleep(delay)
         progress = read(url)
+        state = progress["status"]
         assert progress["batch_uid"] == str(batch_uid)
         if progress["status"] in BATCH_END:
             assert progress["status"] == "completed", (progress["status"], progress["error_code"])
@@ -33,9 +40,6 @@ def wait_for_batch(read, batch_uid, timeout):
             if progress["counts"].get("completed") == 1:
                 break
         delay = progress["retry_after"] or 5
-        if time.monotonic() + delay > deadline:
-            raise TimeoutError(f"Batch {batch_uid} still {progress['status']}")
-        time.sleep(delay)
 
     assert progress["coverage"] == "complete"
     assert progress["total"] == progress["finished"] == 1
@@ -50,7 +54,7 @@ def wait_for_batch(read, batch_uid, timeout):
     return progress, item
 
 
-def verify(release_uid, batch_uid, *, timeout=300):
+def verify(release_uid, batch_uid, *, timeout=300, initial_delay=0):
     if not __debug__:
         raise RuntimeError("Enable assertions")
     release = ResourceRelease.by_uid(str(release_uid))
@@ -72,7 +76,7 @@ def verify(release_uid, batch_uid, *, timeout=300):
         assert "no-store" in result.headers["cache-control"]
         return result.json()
 
-    progress, item = wait_for_batch(read, batch_uid, timeout)
+    progress, item = wait_for_batch(read, batch_uid, timeout, initial_delay=initial_delay)
     print("Observed result link at", datetime.now(UTC).isoformat())
     run = f"extractions/{UUID(item['run_uid'])}/"
     payload = Result.model_validate(read(item["result_url"].removeprefix(BASE))).data()

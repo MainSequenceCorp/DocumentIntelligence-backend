@@ -21,6 +21,14 @@ release compare the same fresh synthetic PDF, replay, Job, private result and
 six verified citations. Separate data operations, runtime context and diagnostic
 traffic. Confirm one inference, all five expected values and all nine page hashes.
 
+[ADR 0006](adr/0006-scoped-guards-and-polling.md) isolates business writes by
+caller partition. Verify that overlapping admissions respect capacity, that
+revocation and cancellation still fence publication and that a real conflicting
+write retries only the metadata commit. Drain old executions and activate the
+new protocol after checking the API and all four Job images. For the hosted
+comparison, time from submission through readback using the receipt delay,
+count every progress request and verify all evidence before inspecting JobRun.
+
 ## Implementation status
 
 [Service issue 1](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/issues/1)

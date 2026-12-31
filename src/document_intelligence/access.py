@@ -9,9 +9,9 @@ from uuid import UUID
 
 from mainsequence.client import User
 
+from .guards import CONFIG as CONFIG
 from .store import fingerprint, require
 
-CONFIG = "configuration"
 ROLES = {"submit", "read", "evidence", "cancel", "configure", "publish", "operate", "preview"}
 
 

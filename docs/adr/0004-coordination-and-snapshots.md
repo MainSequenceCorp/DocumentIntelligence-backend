@@ -4,7 +4,8 @@
 [ADR 0001](0001-document-intelligence.md) and [ADR 0003](0003-batch-jobs-and-private-results.md).
 The original decision retained the v1 contract, private result format and
 Alembic revision 0001. [ADR 0005](0005-extraction-call-budget.md) revises the call budgets, enables
-guarded continuation and adds a v1 evidence read.
+guarded continuation and adds a v1 evidence read. [ADR 0006](0006-scoped-guards-and-polling.md)
+replaces the shared revision with scoped guards and a launch counter.
 
 ## Why change the store
 
@@ -34,18 +35,18 @@ inside one unit of work. It overlays pending changes for reads in that unit.
 The later decision allows positive rows and scoped quota counts to continue
 into a guarded mutation. Misses and scan results remain local to one unit.
 Read-only requests need no trailing guard round trip. A dependent lookup or
-another page must return the same business revision. Order pages by set and UID,
+another page must return the same relevant revisions. Order pages by set and UID,
 up to 500 records per response. Retry a changed snapshot from the beginning.
 For progress, group item counts by state in SQL. For listing, constrain the
 cursor and page in the same scoped query as the batch. Neither projection
 can be used as a complete record set for a mutation.
 
-For business writes, conditionally advance the shared revision and apply the
+For business writes, check the guards in ADR 0006 and apply the
 complete write set atomically. Use multi-row inserts and updates grouped by
 table. Updates bind each UID to its own mutable values within one scope.
 Check the affected row count on every grouped statement. A failed expectation
-rolls back the entire transaction. The 32-statement limit includes the guard
-and allows many rows per statement. Keep this guard for invariants involving missing
+rolls back the entire transaction. The 32-statement limit includes all guards
+and allows many rows per statement. Keep these checks for invariants involving missing
 rows, including capacity, uniqueness, cancellation, quota and result publication.
 Only known conflicts retry. Never repeat an upload, Job launch or model invocation
 in the retry callback. Keep source bytes, selectors, results, values and evidence
@@ -110,8 +111,6 @@ and grant changes. The [successful hosted rerun](../operations/README.md#success
 met these budgets with 4 admission requests, 15 foreground worker requests,
 2 renewals and 1 runtime-context request. No guard conflicted.
 
-The shared business guard can still serialize unrelated writers. Large catalogs,
+The original guard serialized unrelated writers. ADR 0006 separates them. Large catalogs,
 daily reservations, long histories and cleanup scans can require multiple pages.
 Measure concurrent hosted batches and conflict rates before raising concurrency.
-If contention dominates, split business guards only with a defined atomic order
-for configuration revocation, per-scope quota and Environment-wide slots.

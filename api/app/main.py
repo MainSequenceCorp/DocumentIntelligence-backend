@@ -149,7 +149,7 @@ def accepted(svc, p, receipt):
     return JSONResponse(
         model.model_validate({**info, "status_url": url}).data(),
         202,
-        headers={"Location": url, "Retry-After": "5", **NO_CACHE},
+        headers={"Location": url, "Retry-After": str(info.get("retry_after") or 5), **NO_CACHE},
     )
 
 

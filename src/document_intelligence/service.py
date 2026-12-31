@@ -44,6 +44,15 @@ def version_view(row):
     )
 
 
+def poll_delay(state):
+    """Only the observer backs off. Recovery and worker leases are independent."""
+    if state in ("starting", "launch_unknown", "discovering"):
+        return 20
+    if state in ("running", "queued"):
+        return 10
+    return 5
+
+
 def run_view(row):
     d = row["details"]
     cfg = d["settings"]
@@ -61,7 +70,7 @@ def run_view(row):
         error_code=d.get("error_code"),
         result_available=bool(d.get("result_uid") and d.get("expires", 0) > time.time()),
         batch_uid=d["batch_uid"],
-        retry_after=5 if row["state"] not in TERMINAL else None,
+        retry_after=poll_delay(row["state"]) if row["state"] not in TERMINAL else None,
         created=row["created"],
         preview=cfg["preview"],
     )
@@ -81,7 +90,7 @@ def batch_view(row):
         coverage=d["coverage"],
         created=row["created"],
         error_code=d.get("error_code"),
-        retry_after=None if row["state"] in BATCH_END else 5,
+        retry_after=None if row["state"] in BATCH_END else poll_delay(row["state"]),
         storage=dict(
             kind="private_storage", schema="document-result@v1", access="authenticated_api"
         ),

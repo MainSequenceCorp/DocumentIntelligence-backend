@@ -33,6 +33,7 @@ and on `di-v0.1.5`, follow `results_url` for published links.
 - [ADR 0003 · Asynchronous extraction batches and private results](docs/adr/0003-batch-jobs-and-private-results.md)
 - [ADR 0004 · Batch coordination and scoped MetaTables reads](docs/adr/0004-coordination-and-snapshots.md)
 - [ADR 0005 · MetaTables calls per document and private evidence reads](docs/adr/0005-extraction-call-budget.md)
+- [ADR 0006 · Scoped transaction guards and batch polling](docs/adr/0006-scoped-guards-and-polling.md)
 - [Implementation and verification plan](docs/implementation-plan.md)
 
 ## Run the service locally

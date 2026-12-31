@@ -1,10 +1,11 @@
 """Short optimistic transactions usable through MetaTables and in local contract tests.
 
-Business commits compare a shared revision. Lease renewals only touch their
+Business commits check scoped revisions. Lease renewals only touch their
 execution row. Callbacks may repeat and must never perform external effects.
 """
 
 import json
+import logging
 import random
 import time
 from contextlib import contextmanager
@@ -35,7 +36,10 @@ from sqlalchemy import (
     union_all,
 )
 
+from . import guards
 from .schema_v1 import GUARD, GUARD_ID, TABLES, Base
+
+log = logging.getLogger(__name__)
 
 
 class Fault(Exception):
@@ -154,7 +158,9 @@ def lookup(kind, scope, **filters):
 
 
 def matches(row, criteria):
-    return all(row[k] in v if isinstance(v, tuple) else row[k] == v for k, v in criteria)
+    return all(
+        row[k] in v if isinstance(v, tuple) else row[k] == v for k, v in criteria if k != "capacity"
+    )
 
 
 class Store:
@@ -167,9 +173,16 @@ class Store:
             )
             with self.engine.begin() as conn:
                 Base.metadata.create_all(conn)
-                conn.execute(
-                    GUARD.insert().prefix_with("OR IGNORE").values(uid=GUARD_ID, revision=1)
-                )
+                if not conn.execute(
+                    select(GUARD.c.uid).where(GUARD.c.uid.in_(guards.ROOTS))
+                ).first():
+                    conn.execute(
+                        GUARD.insert().prefix_with("OR IGNORE"),
+                        [
+                            dict(uid=guards.CATALOG, revision=1),
+                            dict(uid=guards.CAPACITY, revision=0),
+                        ],
+                    )
 
     def read(self, statement):
         if self.engine:
@@ -233,14 +246,35 @@ class Store:
             failed_cleanup=int(counts["failures"]),
         )
 
-    def commit(self, revision, statements):
-        guard = (
-            GUARD.update()
-            .where(GUARD.c.uid == GUARD_ID, GUARD.c.revision == revision)
-            .values(revision=revision + 1)
+    def commit(self, tx):
+        steps = tx.guards() + tx.statements()
+        require(len(steps) <= 32, 503, "transaction_too_large")
+        self.write(steps)
+
+    def activate_scoped_guards(self):
+        """Operator-only cutover after deploying protocol-aware readers and writers."""
+        executions = TABLES["batch_execution"]
+        active = (
+            select(func.count())
+            .select_from(executions)
+            .where(executions.c.state.in_(("starting", "running", "launch_unknown")))
+            .scalar_subquery()
         )
-        require(len(statements) < 32, 503, "transaction_too_large")
-        self.write([GuardedStatement(guard, expect_rows=1, label="commit"), *statements])
+        # This clock table is shared. Check the entire data source, including
+        # executions belonging to any other tenant, without retrieving records.
+        query = select(GUARD.c.uid, GUARD.c.revision, active.label("active")).where(
+            GUARD.c.uid.in_((*guards.ROOTS, guards.CAPACITY))
+        )
+        rows = self.read(query)
+        if len(rows) == 1 and rows[0]["uid"] == GUARD_ID:
+            require(not rows[0]["active"], 409, "active_executions")
+            self.write(guards.enter_scoped_mode(rows[0]["revision"]))
+            rows = self.read(query)
+        require(
+            {row["uid"] for row in rows} == {guards.CATALOG, guards.CAPACITY},
+            503,
+            "unexpected_guard_state",
+        )
 
     def write(self, statements):
         if self.engine:
@@ -289,13 +323,17 @@ class Store:
                 if tx.predicted and not tx.pending:
                     continue
                 if tx.pending:
-                    if tx.revision is None:  # Blind inserts, e.g. operational audit events.
-                        tx.revision = self.read(
-                            select(GUARD.c.revision).where(GUARD.c.uid == GUARD_ID)
-                        )[0]["revision"]
-                    self.commit(tx.revision, tx.statements())
+                    self.commit(tx)
                 return value
-            except (Conflict, MetaTableTransactionGuardError):
+            except (Conflict, MetaTableTransactionGuardError) as exc:
+                if isinstance(exc, MetaTableTransactionGuardError):
+                    allowed = {"commit", "partition", "configuration", "capacity", "execution"}
+                    log.warning(
+                        "DI transaction rejected guard=%s statement=%s attempt=%s",
+                        exc.label if exc.label in allowed else "record",
+                        exc.statement_index if isinstance(exc.statement_index, int) else None,
+                        attempt + 1,
+                    )
                 time.sleep(random.uniform(0.002, 0.012) * (attempt + 1))
         raise Fault(503, "concurrent_update")
 
@@ -305,7 +343,8 @@ class Unit:
         self.store = store
         self.pending = {}
         self.new = set()
-        self.revision = None
+        self.revision = {}
+        self.free_slots = None
         self.scans = {}
         self.loaded = {}
         self.predicted = False
@@ -358,13 +397,72 @@ class Unit:
         rows = self.rows("budget_reservation", budget.scope, parent=budget.day)
         return sum(row["state"] != "released" for row in rows)
 
+    def _observe(self, key, revision):
+        if self.revision.setdefault(key, revision) != revision:
+            raise Conflict()
+
+    def _observe_root(self, row):
+        root = row["protocol"]
+        if any(other in self.revision for other in guards.ROOTS if other != root):
+            raise Conflict()
+        self._observe(root, row["snapshot"])
+
+    def _changes(self):
+        changes = {}
+        for ident, row in self.pending.items():
+            scope = (row or self.loaded[ident])["scope"]
+            key = (
+                guards.CATALOG
+                if scope == guards.CONFIG
+                else guards.partition(self.store.tenant, scope)
+            )
+            # Append-only audit records cannot invalidate an extraction. Still
+            # validate the read against expiry and replacement at commit time.
+            append = ident[0] == "audit_event" and ident in self.new
+            changes[key] = max(changes.get(key, 0), int(not append))
+        return changes
+
+    def _complete(self, keys):
+        missing = sorted(keys - self.revision.keys() - {guards.CATALOG})
+        if self.revision and (GUARD_ID in self.revision or not missing):
+            return
+        if self.predicted:
+            raise Conflict()
+        columns = {f"clock_{i}": key for i, key in enumerate(missing)}
+        query = select(
+            GUARD.c.uid.label("protocol"),
+            GUARD.c.revision.label("snapshot"),
+            *(guards.version(k).label(label) for label, k in columns.items()),
+        ).where(GUARD.c.uid.in_(guards.ROOTS))
+        rows = self.store.read(query)
+        require(len(rows) == 1, 503, "commit_guard_missing")
+        self._observe_root(rows[0])
+        for label, key in columns.items():
+            self._observe(key, rows[0][label])
+
+    def guards(self):
+        changes = self._changes()
+        self._complete(changes.keys())
+        if GUARD_ID in self.revision:
+            return [guards.advance(GUARD_ID, self.revision[GUARD_ID], "commit")]
+        catalog = self.revision[guards.CATALOG]
+        steps = []
+        if guards.CATALOG in changes:
+            steps.append(guards.advance(guards.CATALOG, catalog, "configuration"))
+            catalog += 1
+        if self.free_slots is not None:
+            steps.append(guards.reserve(self.revision[guards.CAPACITY], self.free_slots))
+        for key in sorted(changes.keys() - {guards.CATALOG}):
+            steps.append(guards.scoped(key, self.revision[key], catalog, increment=changes[key]))
+        return steps
+
     def projection(self, previous=None):
         """Keep positive rows and scoped counts at one revision for guarded writes."""
-        if self.revision is None:
+        if not self.revision:
             raise ValueError("Expected a revisioned snapshot")
         following = Unit(self.store)
         following.predicted = True
-        following.revision = self.revision
+        following.revision = self.revision.copy()
         if previous is not None and previous.revision == self.revision:
             if previous.store is not self.store or not previous.predicted or previous.pending:
                 raise ValueError("Invalid prediction")
@@ -385,7 +483,13 @@ class Unit:
             raise ValueError("Expected a revisioned write")
         deltas = list(self._quota_deltas())
         following = self.projection(previous)
-        following.revision += 1
+        following.revision.pop(guards.CAPACITY, None)
+        following.revision.pop("inventory", None)
+        if GUARD_ID in self.revision:
+            following.revision[GUARD_ID] += 1
+        else:
+            for domain, increment in self._changes().items():
+                following.revision[domain] = max(1, self.revision[domain] + increment)
         for usage, sign in deltas:
             if usage in following.quota:
                 following.quota[usage] += sign
@@ -411,9 +515,18 @@ class Unit:
             # with the complete scoped read set before any external effects.
             raise Conflict()
         parts = []
+        scopes = {r.scope for r in counts}
+        inspect_scopes = inventory = capacity = False
         for slot, (kind, criteria) in enumerate(missing):
             table = TABLES[kind]
             filters = dict(criteria)
+            if filters.pop("capacity", False):
+                capacity = True
+            elif "scope" in filters:
+                scopes.add(filters["scope"])
+            else:
+                inspect_scopes = True
+                inventory |= "uid" not in filters
             window = filters.pop("window", None)
             count_states = filters.pop("count_states", False)
             tag = literal_column(str(slot)).label("slot")
@@ -442,11 +555,35 @@ class Unit:
                 query = window.apply(query, table)
             parts.append(query)
         data = (union_all(*parts) if len(parts) > 1 else parts[0]).subquery()
-        # The outer join returns the revision even for an entirely empty set.
+        # Always include clocks for negative lookups. The worker's first
+        # exact UID lookup discovers its partition in this same statement.
+        keys = {
+            guards.partition(self.store.tenant, scope) for scope in scopes if scope != guards.CONFIG
+        }
+        # Validate dependencies from earlier scoped reads on a refill too.
+        # A broad maintenance inventory already covers every partition.
+        inventory |= "inventory" in self.revision
+        if not inventory:
+            keys.update(self.revision.keys() - {*guards.ROOTS, guards.CAPACITY})
+        if capacity:
+            keys.add(guards.CAPACITY)
+        columns = {f"clock_{i}": key for i, key in enumerate(sorted(keys))}
+        clocks = [
+            GUARD.c.uid.label("protocol"),
+            GUARD.c.revision.label("snapshot"),
+            *(guards.version(k).label(label) for label, k in columns.items()),
+        ]
+        if inventory:
+            clocks.append(guards.inventory().label("inventory"))
+        if inspect_scopes:
+            row_key = guards.prefix(self.store.tenant) + cast(
+                func.substr(data.c.scope, 1, 27), Text
+            )
+            clocks.append(guards.version(row_key).label("row_clock"))
         query = (
-            select(GUARD.c.revision.label("snapshot"), data)
+            select(*clocks, data)
             .select_from(GUARD.outerjoin(data, true()))
-            .where(GUARD.c.uid == GUARD_ID)
+            .where(GUARD.c.uid.in_(guards.ROOTS))
             .order_by(data.c.slot, data.c.uid, data.c.state)
             .limit(500)
         )
@@ -462,14 +599,20 @@ class Unit:
             if not page:
                 # An exact multiple of 500 can hide a concurrent deletion
                 # behind the offset. Confirm that the last page is still empty.
-                current = self.store.read(select(GUARD.c.revision).where(GUARD.c.uid == GUARD_ID))
-                if not current or current[0]["revision"] != self.revision:
+                current = self.store.read(query.limit(1))
+                if not current:
                     raise Conflict()
+                self._observe_root(current[0])
+                for label, key in columns.items():
+                    self._observe(key, current[0][label])
+                if inventory:
+                    self._observe("inventory", current[0]["inventory"])
                 break
-            revision = page[0]["snapshot"]
-            if self.revision is not None and revision != self.revision:
-                raise Conflict()
-            self.revision = revision
+            self._observe_root(page[0])
+            for label, key in columns.items():
+                self._observe(key, page[0][label])
+            if inventory:
+                self._observe("inventory", page[0]["inventory"])
             for label, usage in aggregates.items():
                 self.quota[usage] = int(page[0][label])
             for raw in page:
@@ -481,7 +624,12 @@ class Unit:
                 if tally is not None:
                     self.scans[request][row["state"]] = int(tally)
                     continue
-                row.pop("snapshot")
+                if inspect_scopes and row["scope"] != guards.CONFIG:
+                    self._observe(
+                        guards.partition(self.store.tenant, row["scope"]), row["row_clock"]
+                    )
+                for clock in clocks:
+                    row.pop(clock.name)
                 for label in aggregates:
                     row.pop(label)
                 row["details"] = json.loads(row["details"])
@@ -587,7 +735,7 @@ class Unit:
     def statements(self):
         """One multi-row statement per table, scope and mutation type.
 
-        The shared guard protects all business mutations. Execution leases
+        Scoped guards protect business mutations. Execution leases
         additionally compare each row's own independently renewable revision.
         """
         inserts, updates = {}, {}

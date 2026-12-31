@@ -38,10 +38,11 @@ and renewals.
 
 ### Local acceptance for HTTP v1
 
-The service implementation through [ADR 0005](adr/0005-extraction-call-budget.md)
-passed **129 offline tests** on Python 3.13.14 with Main Sequence 9.0.58
-and MetaTables 0.1.100. The same build processed one synthetic nine-page
-PDF in the Production Environment. Larger batch tests remain local.
+The implementation of [ADR 0005](adr/0005-extraction-call-budget.md) on
+`di-v0.1.5` passed 129 offline tests and processed one synthetic nine-page
+PDF in the Production Environment. The local revision passed **132 offline
+tests** on Python 3.13.14 with Main Sequence 9.0.58 and MetaTables 0.1.100.
+The new batch status fields and larger batch tests remain local.
 
 | Acceptance case | Local evidence |
 | --- | --- |
@@ -49,7 +50,7 @@ PDF in the Production Environment. Larger batch tests remain local.
 | Batch discovery | The 80-member recursive test covered paginated subfolders, a duplicate, a folder marker, a denied branch and a replacement during capture. It published 79 results, rejected the replacement and reported partial coverage. Only distinct Artifact IDs count toward 1,000. |
 | Durable progress | Capture resumed from a saved offset after a time slice. Crash tests cover both sides of registration and publication, lost upload acknowledgments, held unknown attempts and reuse of verified private results. A full scheduler queue required one read. |
 | Call counts | [Per-file timing](adr/0005-extraction-call-budget.md#local-timing-on-metatables-01100) measured 87 data calls for 80 inputs and 1,016 for 1,000 including four renewals and five refresh reads. The foreground budget is unchanged. |
-| Observers | At 1,000 items one progress query and five listing queries returned all publications. A 25-run dashboard page and the scoped operations summary each used one read. |
+| Observers | A single progress read returned the single-document link. The verifier read and checked both HTTP formats with JobRun lookups blocked. At 1,000 items one progress query and five listing queries returned all publications. A 25-run dashboard page and the scoped operations summary each used one read. |
 | Contract and site | The OpenAPI export, TypeScript drift check, theme audit and Vite build passed. Local browser checks verified the page-nine citation, role-specific controls and a stale edit from a second tab. |
 
 The sections below document the acceptance criteria for future changes.
@@ -60,7 +61,7 @@ and consumer pilots separate from this local record.
 | --- | --- | --- |
 | HTTP | Authenticated v1 intake, scope isolation, exact version history, historical manifests, receipt recovery before restaging, cancellation and scoped reads. | Hosted caller assertions and real owner delegations. |
 | Extraction | One live native PDF call through the service, five values and six citations. Synthetic tests cover mixed documents, inspection, German scan crops and repeated lines. | Live provider support for each mode, representative accuracy, regional handling and deletion. |
-| Batches | The hosted Artifact submission and its replay returned one batch and one JobRun. The offline nested prefix test isolated one replaced file and continued past a denied branch. | Investigate the delay between recorded Job completion and observed terminal status, plus the [publication conflict](operations/README.md#where-the-time-and-requests-went). Measure larger workloads and validate snapshot revocation. |
+| Batches | The hosted Artifact submission and its replay returned one batch and one JobRun. The local test read a published result while a peer was running. | Measure time to first readable result independently of [JobRun reporting](https://github.com/Main-Sequence-Server-Side/tdag-django/issues/1519). Investigate the [publication conflict](operations/README.md#where-the-time-and-requests-went), measure larger workloads and validate snapshot revocation. |
 | Persistence | The migration Job applied Alembic 0001. Real MetaTables rejected a stale guard. Offline tests enforce the [request budgets](adr/0005-extraction-call-budget.md#decision-and-local-budget). The hosted result row held a reference and metadata pointing to an encrypted Artifact. | Remote contention, private Bucket lifecycle, production scale, pricing and inference retention. |
 | Administration | Command Center transport, configuration revisions and preview, progress, operations and private evidence. Local browser verified role boundaries, conflicting edits and the stored page-nine total. | Hosted delegation, navigation, browser role matrix and release validation. |
 | Consumer | Local Drive adapter verified the same HTTP flow with synthetic data and a substitute release transport. | Per-installation workload grant, approved policy and deployed cross-release verification. No other repository was changed. |

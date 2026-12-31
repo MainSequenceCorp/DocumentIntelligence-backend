@@ -138,12 +138,6 @@ class Batch(Launch):
     storage: dict[str, str]
 
 
-class Progress(Batch):
-    finished: int
-    counts: dict[str, int]
-    job_runs: list[UUID]
-
-
 class Item(Model):
     item_uid: UUID
     ordinal: int
@@ -154,6 +148,14 @@ class Item(Model):
     error_code: str | None
     publication_sequence: int | None
     result_url: str | None
+
+
+class Progress(Batch):
+    finished: int
+    counts: dict[str, int]
+    job_runs: list[UUID]
+    published: int
+    single_item: Item | None
 
 
 class Citation(Model):

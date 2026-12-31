@@ -196,6 +196,9 @@ def test_api_flow(stack):
     assert sent.status_code == 202, sent.text
     result = sent.json()
     assert result["status"] == "queued" and not s.calls
+    batch = BASE + f"batches/{result['batch_uid']}/"
+    pending = s.client.get(batch).json()
+    assert pending["published"] == 0 and pending["single_item"]["result_url"] is None
     assert upload(s, key="idem").json() == result
     assert upload(s, key="idem", rev="other").json()["code"] == "idempotency_conflict"
     assert upload(s).json()["run_uid"] == result["run_uid"]
@@ -210,6 +213,11 @@ def test_api_flow(stack):
     recover(s.svc)
     assert len(s.calls) == 1
     assert s.client.get(url).json()["status"] == "completed"
+    progress = s.client.get(batch)
+    assert progress.json()["published"] == 1
+    assert progress.json()["single_item"]["result_url"] == url + "result/"
+    assert b"907.20" not in progress.content and b"AFS-008461" not in progress.content
+    assert s.client.get(batch, headers=headers(user=OTHER)).status_code == 404
     payload = s.client.get(url + "result/")
     assert "no-store" in payload.headers["Cache-Control"]
     assert payload.json()["page_count"] == 9
@@ -503,11 +511,13 @@ def test_expiry_tombstones(stack):
     assert s.client.get(evidence).status_code == 200
 
     def expire(tx):
-        for kind in ("input_copy", "result"):
+        for kind in ("input_copy", "result", "batch_item"):
             row = tx.rows(kind, None)[0]
             tx.change(kind, row, expires=0)
 
     s.svc.store.transact(expire)
+    progress = s.client.get(BASE + f"batches/{sent['batch_uid']}/").json()
+    assert progress["published"] == 1 and progress["single_item"]["result_url"] is None
     assert s.client.get(evidence).status_code == 410
     assert (
         s.client.post(
@@ -786,6 +796,7 @@ def test_batch_reuses_exact_result_and_preserves_history(stack):
     recover(s.svc)
     (result,) = s.client.get(receipt["results_url"]).json()["items"]
     assert result["reused"] and result["run_uid"] == sent["run_uid"]
+    assert s.client.get(receipt["status_url"]).json()["single_item"] == result
     assert len(s.calls) == 1
     s.post("batches/", dict(SPEC, source=selector, fields=["total"]))
     recover(s.svc)
@@ -1415,6 +1426,107 @@ def test_interrupted_folder_keeps_successes_and_reports_partial_coverage(stack):
     assert len(s.calls) == 1
 
 
+def hosted_invoice(s, size):
+    from check_invoice import EXPECTED
+
+    def invoke(*args):
+        s.calls.append(args[1])
+        reply = model_response(*args)
+        fields = reply.output["content"]["segments"][0]["fields"]
+        for name in ("subtotal", "tax"):
+            value, page = EXPECTED[name]
+            fields.append(
+                dict(name=name, value=value, page=page, quote=f"{name.title()}: {value}", bbox=[])
+            )
+        return reply
+
+    # Select the same five header fields as the hosted invoice check.
+    def publish(collection, name, config):
+        row = s.post(collection + "/", dict(key=name, config=config)).json()
+        return s.post(f"{collection}/{row['uid']}/publish/", {}, **{"If-Match": "1"}).json()["ref"]
+
+    profile = publish("profiles", "invoice", dict(template="purchase", fields=list(EXPECTED)))
+    policy = publish(
+        "policies", "invoice", dict(POLICY, profiles=[profile], calls_per_day=max(100, size))
+    )
+    s.svc.model = invoke
+    return profile, policy
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_hosted_verifier_reads_publication_without_polling_job(stack, monkeypatch, legacy):
+    import verify_hosted
+    from check_invoice import EXPECTED
+    from mainsequence.client import JobRun
+
+    s = stack
+    profile, policy = hosted_invoice(s, 1)
+    job = SimpleNamespace(uid=str(uuid4()), status="RUNNING", execution_end=None)
+    s.svc.job_uid = str(uuid4())
+    launches = []
+
+    def launch(**kwargs):
+        launches.append(kwargs["command_args"])
+        return dict(job_run_uid=job.uid)
+
+    s.svc.launcher = launch
+    spec = dict(SPEC, profile=profile, policy=policy, fields=list(EXPECTED))
+    receipt = upload(s, extraction=spec).json()
+    key = receipt["batch_uid"]
+    path = BASE + f"batches/{key}/"
+    seen = []
+
+    def request(method, url, **kwargs):
+        seen.append(url)
+        res = s.client.request(method, url, json=kwargs.get("json"))
+        if url == path:
+            data = res.json()
+            if data["published"]:
+                # Even a delayed batch close cannot hold up an available result.
+                data.update(status="running", retry_after=5)
+            if legacy:
+                data.pop("single_item")
+                data.pop("published")
+            return SimpleNamespace(
+                status_code=res.status_code, headers=res.headers, json=lambda: data
+            )
+        return res
+
+    def advance(delay):
+        assert delay == 5 and len(launches) == 1
+        assert seen == [path]
+        BatchWorker(s.svc, key, launches[0][-1], job.uid).execute()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("JobRun reads cannot gate private result access")
+
+    monkeypatch.setattr(JobRun, "get_by_uid", forbidden)
+    release = SimpleNamespace(request=request, code_repository_branch_uid=str(uuid4()))
+    monkeypatch.setattr(verify_hosted.ResourceRelease, "by_uid", lambda uid: release)
+    monkeypatch.setattr(verify_hosted.ResourceRelease, "get_by_uid", lambda uid: release)
+    monkeypatch.setattr(verify_hosted, "get_code_repository_context", lambda: release)
+    monkeypatch.setattr(verify_hosted, "time", SimpleNamespace(monotonic=lambda: 0, sleep=advance))
+    verify_hosted.verify(str(uuid4()), key)
+    run = receipt["status_url"]
+    assert seen == [path, path] + ([path + "results/"] if legacy else []) + [
+        run + "result/",
+        run + "evidence/",
+        run,
+    ]
+    assert job.status == "RUNNING" and job.execution_end is None and len(s.calls) == 1
+
+
+def test_hosted_verifier_stops_on_failed_or_timed_out_batch():
+    from verify_hosted import wait_for_batch
+
+    key = str(uuid4())
+    failed = dict(batch_uid=key, status="failed", error_code="provider_error")
+    with pytest.raises(AssertionError, match="provider_error"):
+        wait_for_batch(lambda _: failed, key, 60)
+    with pytest.raises(TimeoutError, match="queued"):
+        wait_for_batch(lambda _: dict(batch_uid=key, status="queued", retry_after=5), key, 0)
+
+
 @pytest.mark.parametrize(
     "size,reopen", [(1, False), (80, False), (161, False), (161, True), (1000, False)]
 )
@@ -1490,27 +1602,7 @@ def test_artifact_call_budget(stack, monkeypatch, size, reopen):
         launches.append(kw["command_args"])
         return dict(job_run_uid=remote)
 
-    def invoke(*args):
-        s.calls.append(args[1])
-        reply = model_response(*args)
-        fields = reply.output["content"]["segments"][0]["fields"]
-        for name in ("subtotal", "tax"):
-            value, page = EXPECTED[name]
-            fields.append(
-                dict(name=name, value=value, page=page, quote=f"{name.title()}: {value}", bbox=[])
-            )
-        return reply
-
-    # Select the same five header fields as the hosted invoice check.
-    def publish(collection, name, config):
-        row = s.post(collection + "/", dict(key=name, config=config)).json()
-        return s.post(f"{collection}/{row['uid']}/publish/", {}, **{"If-Match": "1"}).json()["ref"]
-
-    profile = publish("profiles", "invoice", dict(template="purchase", fields=list(EXPECTED)))
-    policy = publish(
-        "policies", "invoice", dict(POLICY, profiles=[profile], calls_per_day=max(100, size))
-    )
-    s.svc.model = invoke
+    profile, policy = hosted_invoice(s, size)
     s.svc.permissions = permissions
     s.svc.artifacts = storage.Artifacts(ENV, set(), SimpleNamespace(request=request))
     monkeypatch.setattr(storage, "download", download)
@@ -1681,20 +1773,27 @@ def test_artifact_call_budget(stack, monkeypatch, size, reopen):
     )
     calls.clear()
     verification_started = perf_counter()
-    assert s.client.get(receipt["status_url"]).json()["finished"] == size
-    records = []
-    params = {"limit": 200}
-    while True:
-        response = s.client.get(receipt["results_url"], params=params).json()
-        records.extend(response["items"])
-        if not response["next_cursor"]:
-            break
-        params["cursor"] = response["next_cursor"]
+    progress = s.client.get(receipt["status_url"]).json()
+    assert progress["finished"] == progress["published"] == size
+    assert calls == ["read"]
+    if size == 1:
+        records = [progress["single_item"]]
+    else:
+        assert progress["single_item"] is None
+        records = []
+        params = {"limit": 200}
+        while True:
+            response = s.client.get(receipt["results_url"], params=params).json()
+            records.extend(response["items"])
+            if not response["next_cursor"]:
+                break
+            params["cursor"] = response["next_cursor"]
     assert len(records) == size
     assert [item["publication_sequence"] for item in records] == list(range(1, size + 1))
     assert len({item["run_uid"] for item in records}) == size
-    # One aggregate progress query and one bounded read per HTTP result page.
-    assert calls == ["read"] * (1 + (size + 199) // 200)
+    pages = 0 if size == 1 else (size + 199) // 200
+    assert calls == ["read"] * (1 + pages)
+    observer_start = len(all_calls) - len(calls)
     calls.clear()
     data.clear()
     record = records[0]
@@ -1737,9 +1836,12 @@ def test_artifact_call_budget(stack, monkeypatch, size, reopen):
         f"verify={verification:.6f} total={core + verification:.6f} replay={replay:.6f}"
     )
     if size == 1:
+        # Count only the core and direct reads. Replay and early polls are diagnostic.
+        assert reads + writes + len(all_calls) - observer_start == 13
         # The old observer also checked the run three times, and listed and
         # fetched the result twice. All six citations now share one request.
         status = BASE + "extractions/" + record["run_uid"] + "/"
+        assert s.client.get(receipt["results_url"]).json()["items"] == records
         for _ in range(3):
             assert s.client.get(status).json()["attempt_count"] == 1
         assert s.client.get(receipt["results_url"]).json()["items"] == records
@@ -2268,6 +2370,11 @@ def test_result_is_visible_while_peer_is_still_running(stack, monkeypatch):
                 first.append(model_response(*args))
                 return first[0]
         assert arrived.wait(timeout=5)
+        progress = s.client.get(receipt["status_url"]).json()
+        assert progress["status"] == "running" and progress["single_item"] is None
+        assert progress["published"] == 1
+        (item,) = s.client.get(progress["results_url"]).json()["items"]
+        assert s.client.get(item["result_url"]).status_code == 200
         runs = s.svc.store.transact(lambda tx: tx.rows("extraction", None))
         assert first[0].request_uid in {r["details"].get("request_uid") for r in runs}
         assert len(s.svc.store.transact(lambda tx: tx.rows("result", None))) == 1

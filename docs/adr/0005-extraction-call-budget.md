@@ -4,6 +4,8 @@
 [ADR 0004](0004-coordination-and-snapshots.md) and the storage and verification
 steps in [ADR 0003](0003-batch-jobs-and-private-results.md). The [hosted comparison](../operations/README.md#successful-hosted-runs-on-30-december-2026)
 covers one nine-page PDF on `di-v0.1.5`. Larger batches were measured locally.
+The [direct read from batch status](#reading-and-auditing) was added locally
+after this release.
 
 ## What we count
 
@@ -62,6 +64,11 @@ flowchart TD
     F --> G["Validate and persist private JSON with provider ID"]
     G --> H["Verify private readback"]
     H --> I["Publish one result + authorize next input or close · 1 write"]
+    I --> P["Batch status · 1 read"]
+    P -->|One document| Q["Read private result and audit · 2 calls"]
+    P -->|Many documents| L["Page new publications by cursor"]
+    L --> Q
+    Q --> EVID["Verify up to 32 citations and audit · 2 calls"]
     I -->|More work| F
     I -->|All finished| J["Batch closed"]
     R["Replacement worker inspects active slots"] --> S{"Verified private result?"}
@@ -330,9 +337,16 @@ costs **two total** for six citations, with one permission check, one result
 read, one original read and one text decode. Each requested crop still needs
 its own bounded render. An invalid citation fails the whole request.
 
-One fresh extraction plus one progress read, one listing, one result read
-and one six-citation request costs **14** foreground data calls. Replaying the
-old diagnostic request volume locally gives **26** measured calls, comprising 8 core, 1
+For one fresh PDF the [local test](../../tests/test_service.py) counts **13**
+foreground data calls through citation verification. The worker and admission
+use eight, status uses one, the result and its audit use two, and six citations
+and their audit use two. The status read includes the one item's authenticated
+link. No JobRun lookup is needed. Each earlier progress poll adds one read.
+The hosted verifier separately checks the attempt count after readback.
+On `di-v0.1.5` one result listing brings the equivalent budget to **14**.
+
+Replaying the old diagnostic request volume locally gives **26** measured
+calls, comprising 8 core, 1
 replay, 5 polls, 10 supplementary reads and audits, and 2 evidence calls.
 The comparable hosted baseline is 56 data calls after excluding one runtime
 lookup and two renewals from 59. A renewed singleton refreshes its execution

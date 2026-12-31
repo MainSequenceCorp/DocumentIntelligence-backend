@@ -714,15 +714,23 @@ class Service:
 
     def progress(self, p, key):
         states = lookup("batch_item", p.scope, parent=key, count_states=True)
+        # Fetch at most one indexed item in the same snapshot as the counts.
+        # The batch may still be discovering its remaining members.
+        first = lookup("batch_item", p.scope, parent=key, identity=fingerprint([key, 1]))
 
         def read(tx):
             batch = self.batch(tx, p, key)
             counts = tx.summary(states)
+            single = None
+            if batch["details"]["total"] == 1:
+                single = next(iter(tx.summary(first).values()), None)
             executions = tx.rows("batch_execution", p.scope, parent=key)
             return dict(
                 **batch_view(batch),
                 counts=counts,
                 finished=sum(counts.get(k, 0) for k in TERMINAL),
+                published=batch["details"]["sequence"],
+                single_item=item_view(single) if single else None,
                 job_runs=[
                     e["details"].get("job_run_uid")
                     for e in executions
@@ -735,6 +743,7 @@ class Service:
             preload=(
                 lookup("batch", p.scope, uid=key),
                 states,
+                first,
                 lookup("batch_execution", p.scope, parent=key),
             ),
         )

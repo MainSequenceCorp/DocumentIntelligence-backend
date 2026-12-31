@@ -65,9 +65,35 @@ For one authorized Artifact use JSON instead of multipart and replace `input` wi
 }
 ```
 
-Use `GET batches/{batch_uid}/` for job history, coverage, counts and progress. `items/` includes discovery failures. `results/` includes published results in publication order, with authenticated `result_url` links and a `reused` flag. A compatible published run may be reused within the exact scope. Two independent submissions still in flight can each incur cost. Reuse an idempotency key for duplicate delivery. `POST batches/{batch_uid}/cancel/` stops future work and preserves committed results.
+### Read published documents
 
-List responses contain `items`, `next_cursor` and `last_cursor`. Pass `limit` (1–200) and opaque `cursor`. While a batch is running, poll from the last publication cursor after draining the available pages. Expired publications retain their position and lose their result link.
+For `POST batches/`, follow the receipt's `status_url` to `GET batches/{batch_uid}/`.
+An upload with implicit extraction returns an extraction status URL instead.
+Read that run directly or use its `batch_uid` to retrieve batch status. Use the
+publication recorded by Document Intelligence to decide when to read.
+A JobRun can still be running when the result is available. Poll using
+`retry_after` seconds while work continues. JobRun IDs are for diagnostics.
+
+| Batch status | Client action |
+| --- | --- |
+| `total == 1` and `single_item.result_url` is present | GET that relative URL with the same authorization and installation header. Skip the item and result lists. |
+| More than one document, or discovery in progress | When `published` increases, drain `results_url` in publication order. Read each available `result_url` immediately, including while peers are running. |
+| Server omits `single_item` and `published` (including `di-v0.1.5`) | Read `results_url` for the published links. This works before JobRun completion too. |
+| Terminal batch | Drain any remaining publications. Inspect `items/` for failures and `coverage` for discovery gaps. Stop polling. |
+
+`published` counts committed publications, including reused results and
+those that later expire. `finished` also counts unsuccessful items.
+`single_item` is null until membership is known to contain exactly one item.
+Its link is null before publication and after expiry. Status contains metadata
+only. Private reads recheck access and record an audit event. Neither the
+status response nor the link grants permission to read the content.
+
+A compatible published run may be reused within the exact scope. The item
+includes a `reused` flag. Two independent submissions still in flight can
+each incur cost. Reuse an idempotency key for duplicate delivery.
+`POST batches/{batch_uid}/cancel/` stops future work and preserves committed results.
+
+List responses contain `items`, `next_cursor` and `last_cursor`. Pass `limit` (1–200) and opaque `cursor`. Use `next_cursor` to drain pages. Save the last nonempty page's `last_cursor` after processing and resume there for later publications. Expired publications retain their position and lose their result link.
 
 A recursive prefix scans subfolders on every page. Folder markers and repeated
 Artifact UIDs do not consume the 1,000-member allowance. If a folder is denied
@@ -84,7 +110,7 @@ no permission to open a result or citation.
 
 ## Read and verify
 
-- Poll `GET extractions/{run_uid}/`. Honor `Retry-After` or `retry_after`. `POST extractions/{run_uid}/cancel/` requests cancellation. A sent request can still incur usage.
+- When you already have a published link, skip extraction polling. Otherwise, for a single run, poll `GET extractions/{run_uid}/`. Honor `Retry-After` or `retry_after`. `POST extractions/{run_uid}/cancel/` requests cancellation. A sent request can still incur usage.
 - When `result_available` is true, use `GET extractions/{run_uid}/result/`. Require matching document, version, run, original digest, page count, profile, policy, schema and coverage. The service never files accounting entries. `needs_review` may have no safe payload. Never automatically approve a result with warnings.
 - Retrieve a citation at `GET extractions/{run_uid}/evidence/{citation_uid}/` with the independent `evidence` role. The API returns a UTF-8 excerpt or one PNG crop. `visual_review` means someone must compare the printed region to the model's claim. This check is private and makes no model calls. The original can expire before its result.
 - Pending reads return 202. Expired content returns 410. Unknown, inaccessible or unavailable resources can return 404. Reject mismatched digests, unknown major versions and unsafe warnings. See [error handling](../adr/0001-document-intelligence.md#8-failures-retries-and-retention). Status, errors and batch listings contain no extracted values.

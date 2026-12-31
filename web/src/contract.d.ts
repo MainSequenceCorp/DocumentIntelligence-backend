@@ -993,10 +993,13 @@ export interface components {
             job_runs: string[];
             /** Job Uid */
             job_uid: string | null;
+            /** Published */
+            published: number;
             /** Results Url */
             results_url: string;
             /** Retry After */
             retry_after: number | null;
+            single_item: components["schemas"]["Item"] | null;
             /** Status */
             status: string;
             /** Status Url */

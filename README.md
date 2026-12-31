@@ -20,6 +20,11 @@ Environment on the development-stack backend, including the real JobRun,
 MetaTables and encrypted Artifacts. The [release comparison](docs/operations/README.md#successful-hosted-runs-on-30-december-2026)
 records 13 core MetaTables requests and 31 including replay and verification on `di-v0.1.5`.
 
+Use [batch status](docs/contracts/README.md#read-published-documents) to read
+results as they are published, even while the JobRun is running. The local
+API exposes `single_item.result_url` for one document. For larger batches
+and on `di-v0.1.5`, follow `results_url` for published links.
+
 - [HTTP v1 examples](docs/contracts/README.md) and [OpenAPI](docs/contracts/openapi-v1.json)
 - [Local setup, grants, deployment and recovery](docs/operations/README.md)
 - [ADR 0001 · Independent service](docs/adr/0001-document-intelligence.md)

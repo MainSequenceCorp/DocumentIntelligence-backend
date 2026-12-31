@@ -193,16 +193,25 @@ function Monitor({
     const load = async () => {
       try {
         const data = await api.get(path + (id || ops ? "" : query));
-        const members =
-          batch && id
-            ? await api.get<Page>(path + "items/" + query)
-            : undefined;
+        let members: Page | undefined;
+        if (batch && id) {
+          if (data.single_item) {
+            members = { items: [data.single_item], next_cursor: null };
+          } else if (data.counts && !Object.keys(data.counts).length) {
+            members = { items: [], next_cursor: null };
+          } else {
+            members = await api.get<Page>(path + "items/" + query);
+          }
+        }
         if (!active) return;
         listing(members);
         set(data);
         fail("");
         if (!id || !terminal.includes(data.status))
-          timer = window.setTimeout(load, id ? 5000 : 15000);
+          timer = window.setTimeout(
+            load,
+            id ? (data.retry_after || 5) * 1000 : 15000,
+          );
       } catch (e) {
         if (active) {
           fail(error(e));
@@ -229,6 +238,13 @@ function Monitor({
     }
   }
   const data = items || page;
+  const single = batch && id && page?.total === 1 ? items?.items[0] : undefined;
+  const resultPath =
+    single?.result_url && single.run_uid
+      ? "extractions/" + single.run_uid + "/"
+      : page?.result_available
+        ? path
+        : undefined;
   return (
     <>
       <div className="row">
@@ -284,6 +300,7 @@ function Monitor({
             <>
               <p>
                 {page.finished} of {page.total ?? "unknown"} finished ·{" "}
+                {page.published != null && `${page.published} published · `}
                 {label(page.coverage)} coverage
               </p>
               <progress
@@ -327,10 +344,11 @@ function Monitor({
           {page.error_code && <p role="alert">{label(page.error_code)}</p>}
         </Card>
       )}
-      {page?.result_available && (
+      {resultPath && (
         <Result
+          key={resultPath}
           api={api}
-          path={path}
+          path={resultPath}
           evidence={access.roles.includes("evidence")}
         />
       )}

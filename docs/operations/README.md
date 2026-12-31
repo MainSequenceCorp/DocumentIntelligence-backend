@@ -221,29 +221,40 @@ Keep caller and provider access closed until the storage probe passes.
 For a release on this checkout's Main Sequence branch, use the generated
 `tests/sample_invoice.py` fixture as the only Artifact in an authorized test
 folder. Select the five fields in `tests/check_invoice.py` and use a dedicated
-native PDF policy with a one-call daily limit. Repeat the same admission key,
-confirm one batch and wait for both the batch and JobRun to finish. While the
-grant and private result remain valid, the signed-in test caller can run
+native PDF policy with a one-call daily limit. Repeat the same admission key
+and confirm one batch. The signed-in test caller can start the verifier as
+soon as the admission receipt returns. Keep the grant active through readback.
 
 ```bash
 uv run --locked python tests/verify_hosted.py "$API_RELEASE_UID" "$BATCH_UID"
 ```
 
-This [read-only check](../../tests/verify_hosted.py) compares the source digest,
-the exact JobRun and its arguments, the single extraction attempt, all nine
+The [verifier](../../tests/verify_hosted.py) polls batch status at the
+service's `retry_after` interval. Its polling budget defaults to 300 seconds
+and can be set with `--timeout`. It expects one fresh successful document
+with complete coverage. It follows `single_item.result_url` or reads the
+publication listing on older releases. It compares the digest, all nine
 page methods and text hashes, the five expected values and six distinct
-private evidence responses against the original page offsets.
-It does not issue inference. Check the underlying namespace independently for
-opaque references and a single attempt. Remove temporary provider access and
-disable the synthetic policy after verification.
+private evidence responses against the original page offsets. It checks
+the extraction attempt count after retrieving the result and evidence.
+These reads are audited and never issue inference.
+
+Record publication, first successful result read and JobRun completion as
+separate timestamps. For infrastructure diagnostics, check the JobRun and
+its arguments separately. Never wait for its terminal status before reading
+the result. Check the underlying namespace independently for opaque references
+and a single attempt. Remove temporary provider access and disable the
+synthetic policy after verification.
 
 ## Verification boundary
 
-The current local build passed 129 offline tests. The locked SDK compiler
+The current local build passed 132 offline tests. The locked SDK compiler
 produced SQL for local execution. The benchmark uses simulated Jobs, Artifacts
 and inference. See [the timings](../adr/0005-extraction-call-budget.md#local-timing-on-metatables-01100)
 and [acceptance cases](../implementation-plan.md#local-acceptance-for-http-v1).
-The hosted comparison below includes this build and two prior releases.
+The hosted comparison below ends at `di-v0.1.5`. The direct single-document
+link on batch status and the updated verifier were tested locally. Tests
+block JobRun lookups for both response formats while verifying the invoice.
 
 The local browser used the actual React application and FastAPI routes with
 an isolated synthetic store and a substitute identity. A reader with evidence
@@ -355,9 +366,14 @@ selector, 3.86 s looking up and starting the Job and 1.55 s checking the
 grant. Transport and other work accounted for 1.85 s. The Job started
 before HTTP 202. Submission to recorded Job end took 89.99 s. The last
 worker transaction finished at 21:56:35 UTC and the recorded end was 21:56:38.
-The SDK polling loop observed success around 21:58:07, about 89 s later.
-That delay is outside the Job wall time. Clients can check the service's
-batch and result endpoints independently of JobRun status.
+The benchmark waited for the SDK polling loop to observe JobRun success
+around 21:58:07, about 89 s after recorded Job end and 92 s after publication.
+This was a benchmark dependency. These timestamps do not measure the earliest
+possible read or isolate how much time the platform spent updating status.
+See [the platform investigation](https://github.com/Main-Sequence-Server-Side/tdag-django/issues/1519)
+and [the related timing evidence](https://github.com/Main-Sequence-Server-Side/tdag-django/issues/1513#issuecomment-8236825278).
+On this deployed release, use the batch's `results_url` and follow each
+published `result_url` immediately.
 
 | Worker time | di-v0.1.4 | di-v0.1.5 |
 | --- | ---: | ---: |

@@ -86,8 +86,18 @@ An accepted launch returns the following receipt. Set `Location` to
 When the Job is queued for capacity or launch is unconfirmed, return the same
 receipt shape with `status: "queued"` or `"launch_unknown"` and a null
 `job_run_uid`. Never invent a run ID. The status and results URLs work immediately.
-Use the batch endpoint for progress. A JobRun can finish successfully even
-when several documents need review.
+The batch endpoint is authoritative for result availability. A successful
+JobRun can contain documents that need review. A published result can be
+read while the JobRun is still running. Keep infrastructure status out of the
+read path, including after a replacement worker takes over.
+
+The worker commits the item's sequence and private reference with the batch
+publication counter. The status query returns that counter as `published`
+and includes `single_item` for a batch of exactly one document. The item
+lookup shares the scoped read with the counts and execution history. Follow
+its unexpired `result_url` directly. Other batches use the publication cursor
+on `results_url`. Keep the private JSON behind the existing authenticated,
+audited result route. See [HTTP v1](../contracts/README.md#read-published-documents).
 
 The normal batch progression is `queued → starting → discovering → running`
 followed by `completed`, `partial`, `failed` or `cancelled`. A replacement

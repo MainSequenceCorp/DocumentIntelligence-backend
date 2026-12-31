@@ -252,8 +252,8 @@ The current local build passed 132 offline tests. The locked SDK compiler
 produced SQL for local execution. The benchmark uses simulated Jobs, Artifacts
 and inference. See [the timings](../adr/0005-extraction-call-budget.md#local-timing-on-metatables-01100)
 and [acceptance cases](../implementation-plan.md#local-acceptance-for-http-v1).
-The hosted comparison below ends at `di-v0.1.5`. The direct single-document
-link on batch status and the updated verifier were tested locally. Tests
+The [latest hosted comparison](#direct-read-on-31-december-2026) covers the
+single-document link on batch status and the updated verifier. Local tests
 block JobRun lookups for both response formats while verifying the invoice.
 
 The local browser used the actual React application and FastAPI routes with
@@ -283,6 +283,81 @@ records the tenancy and the managed Azure rollout.
 | Private evidence | The [hosted verifier](../../tests/verify_hosted.py) matched all nine native page hashes and all six distinct citation spans against the synthetic original. The classification and five fields each had a successful evidence read in the audit trail. The attempt count remained one. |
 | Hosted validation stop, 2026-12-30 | On `di-v0.1.3` the same synthetic source returned a JobRun ID in 22.5 seconds and replayed in 7.4 seconds. The Job made one inference. Unrequested line fields triggered `field_invalid` and no result was published. There were 4 admission and 17 worker data requests, 1 runtime-context request and no conflicts. Exclude this incomplete run from the successful extraction comparison. |
 | Still unverified | Connector delegation, concurrent remote MetaTables performance, input revocation, provider retention and deletion, hosted iframe transport and real scan accuracy. |
+
+### Direct read on 31 December 2026
+
+The Production workflow for [`di-v0.1.6`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/418c94842e0fc45392bbeedf826f20a5d84aeabd)
+completed all six steps. The API, site and four Job images matched the tag.
+Migration confirmed revision `0001`. The blank PDF decoder and private storage
+probe passed. The synthetic input was byte-identical to the previous run.
+Both used `verification@v1`, the same native PDF credential and `gpt-5.6-luna`,
+the same five fields in order and one allowed call per fresh partition.
+
+The client submitted at 11:54:21.056 UTC. Replaying the same key returned
+batch `1d47554b-dc39-4d29-9084-c85b7f7ead70` and JobRun
+`632b2bfa-76a2-48ce-8418-aedfa3abe4d8` again. The worker committed
+publication at 11:55:51. The ninth batch poll returned `published=1` and
+`single_item.result_url` at 11:55:58.287. The verifier followed it immediately,
+read the private JSON at 11:56:06.718 and received the six citations at
+11:56:15.490. The client blocked JobRun lookups and listing requests during
+measurement. It checked the attempt count after the evidence. A separate
+diagnostic then retrieved the JobRun timing.
+
+| Duration in seconds | di-v0.1.5 | di-v0.1.6 |
+| --- | ---: | ---: |
+| Submission to HTTP 202 | 17.02 | 24.14 |
+| Same-key replay | 3.52 | 2.93 |
+| Job execution | 76.60 | 70.58 |
+| Model request | 9.63 | 10.01 |
+| Submission to recorded Job end | 89.99 | 89.94 |
+| Submission to first private JSON | 202.17 | 105.66 |
+| Submission to six citations | 228.38 | 114.43 |
+| Submission through final attempt check | 231.81 | 118.04 |
+
+The client received the result **96.51 seconds earlier**. The previous
+benchmark stopped polling after five progress reads, waited for JobRun
+completion and performed a listing and an extraction status read before
+fetching the JSON. This run polled every five seconds after each response.
+The worker still verifies its Job identity at startup. No client-side
+JobRun polling was needed. These are individual observations under different
+observer schedules. They do not establish an improvement in inference speed
+or a change in platform status propagation.
+
+| Stage | Direct calls 0.1.5 | Direct calls 0.1.6 | MetaTables 0.1.5 | MetaTables 0.1.6 |
+| --- | ---: | ---: | ---: | ---: |
+| Admission | 9 | 12 | 3 | 6 |
+| Worker including runtime context | 34 | 36 | 10 | 11 |
+| Replay | 2 | 2 | 1 | 1 |
+| Progress polling | 10 | 18 | 5 | 9 |
+| Result readback, audits and supplementary checks | 23 | 7 | 10 | 3 |
+| Six citations in one request | 6 | 6 | 2 | 2 |
+| **Total** | **84** | **81** | **31** | **32** |
+
+The [sanitized trace](hosted-calls.csv) matches all 14 client requests by
+request ID and correlates worker and API dependencies by trace ID. The
+[same counting rules](#where-the-time-and-requests-went) apply to both runs.
+Through the first result, direct calls rose from 65 to 73 and MetaTables
+requests from 23 to 29. Through the final check, SQL statements fell from
+155 to 149. Admission and the worker together used 17 MetaTables requests
+and 84 statements, compared with 13 and 75 previously.
+
+Admission spent 11.43 seconds on MetaTables including context, 5.41 on
+private selector storage, 4.05 on Job lookup and launch, 1.50 on the grant
+and 1.74 on other work and transport. A rejected transaction, context
+refresh and reread took 3.95 seconds combined. The worker also retried
+registration after HTTP 409, before inference. The traces do not identify
+the competing writer. Both retries preserved the staged data. Only one
+provider call and one result were recorded.
+
+All nine native page hashes and all six citation offsets matched the source.
+Page 1 supported the supplier invoice classification and `AFS-008461`.
+Page 9 supported `USD`, subtotal `840.00`, tax `67.20` and total `907.20`.
+There were no warnings. The private Artifact held 3,402 encrypted bytes.
+The inspected operational records contained no invoice values. The audit
+recorded one result read and one evidence request. After verification the
+synthetic policy was disabled, its grant and three temporary storage bindings
+were removed and its installation returned HTTP 403. The worker's pre-existing
+provider access was preserved.
 
 ### Successful hosted runs on 30 December 2026
 
@@ -341,7 +416,7 @@ binding required provider access only for the worker.
 #### Where the time and requests went
 
 The [sanitized dependency trace](hosted-calls.csv) contains one row per direct
-API or worker call for each of the two latest runs. The MetaTables duration
+API or worker call for each measured release since `di-v0.1.4`. The MetaTables duration
 and SQL count on each matched row describe the same request. Direct call counts
 exclude operator SDK queries, setup, cleanup, unrelated traffic, raw blob
 transfers and nested vault calls already timed by the worker. The new worker's three

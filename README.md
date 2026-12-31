@@ -17,11 +17,12 @@ for the 80- and 1,000-document runs.
 The [hosted verification record](docs/operations/README.md#verification-boundary)
 covers a nine-page synthetic invoice processed through the project's Production
 Environment on the development-stack backend, including the real JobRun,
-MetaTables and encrypted Artifacts. The [release comparison](docs/operations/README.md#successful-hosted-runs-on-30-december-2026)
-records 13 core MetaTables requests and 31 including replay and verification on `di-v0.1.5`.
+MetaTables and encrypted Artifacts. In the [direct read comparison](docs/operations/README.md#direct-read-on-31-december-2026)
+the client received the first private result in 105.66 seconds on `di-v0.1.6`,
+down from 202.17 seconds. Total MetaTables requests increased from 31 to 32.
 
 Use [batch status](docs/contracts/README.md#read-published-documents) to read
-results as they are published, even while the JobRun is running. The local
+results as they are published, even while the JobRun is running. The deployed
 API exposes `single_item.result_url` for one document. For larger batches
 and on `di-v0.1.5`, follow `results_url` for published links.
 

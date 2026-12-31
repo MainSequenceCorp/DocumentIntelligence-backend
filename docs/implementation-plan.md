@@ -26,10 +26,12 @@ traffic. Confirm one inference, all five expected values and all nine page hashe
 [Service issue 1](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/issues/1)
 was closed against the local fixture criteria. Use the [versioned HTTP contract](contracts/README.md)
 and [operator guide](operations/README.md) for the current implementation.
-The [successful hosted comparison](operations/README.md#successful-hosted-runs-on-30-december-2026)
-measured 13 core MetaTables requests on `di-v0.1.5`, down from 22 on
-`di-v0.1.4` and 163 on `di-v0.1.2`. The latest run verified all six
-citations in one request. [ADR 0005](adr/0005-extraction-call-budget.md)
+The [direct read on di-v0.1.6](operations/README.md#direct-read-on-31-december-2026)
+returned the first result in 105.66 seconds and all six citations in
+114.43 seconds from submission. Two conflicts increased core MetaTables
+requests to 17 from 13 on `di-v0.1.5`. The [earlier measurements](operations/README.md#successful-hosted-runs-on-30-december-2026)
+recorded 22 on `di-v0.1.4` and 163 on `di-v0.1.2`.
+[ADR 0005](adr/0005-extraction-call-budget.md)
 is deployed. The offline fixture used **N + 7 foreground MetaTables calls** for N fresh
 buffered PDFs. It measured 8 calls for one, 87 for 80 and 1,007 for 1,000.
 Every size used three reads, four fixed writes and one publication per
@@ -40,9 +42,9 @@ and renewals.
 
 The implementation of [ADR 0005](adr/0005-extraction-call-budget.md) on
 `di-v0.1.5` passed 129 offline tests and processed one synthetic nine-page
-PDF in the Production Environment. The local revision passed **132 offline
+PDF in the Production Environment. Release `di-v0.1.6` passed **132 offline
 tests** on Python 3.13.14 with Main Sequence 9.0.58 and MetaTables 0.1.100.
-The new batch status fields and larger batch tests remain local.
+The hosted run exercised the new batch status fields. Larger batch tests remain local.
 
 | Acceptance case | Local evidence |
 | --- | --- |
@@ -61,7 +63,7 @@ and consumer pilots separate from this local record.
 | --- | --- | --- |
 | HTTP | Authenticated v1 intake, scope isolation, exact version history, historical manifests, receipt recovery before restaging, cancellation and scoped reads. | Hosted caller assertions and real owner delegations. |
 | Extraction | One live native PDF call through the service, five values and six citations. Synthetic tests cover mixed documents, inspection, German scan crops and repeated lines. | Live provider support for each mode, representative accuracy, regional handling and deletion. |
-| Batches | The hosted Artifact submission and its replay returned one batch and one JobRun. The local test read a published result while a peer was running. | Measure time to first readable result independently of [JobRun reporting](https://github.com/Main-Sequence-Server-Side/tdag-django/issues/1519). Investigate the [publication conflict](operations/README.md#where-the-time-and-requests-went), measure larger workloads and validate snapshot revocation. |
+| Batches | The hosted Artifact submission and replay returned one batch and one JobRun. The client followed the batch link directly with JobRun lookups blocked. The local test read a published result while a peer was running. | Identify which concurrent writes cause the [admission and registration conflicts](operations/README.md#direct-read-on-31-december-2026), measure larger workloads and validate snapshot revocation. |
 | Persistence | The migration Job applied Alembic 0001. Real MetaTables rejected a stale guard. Offline tests enforce the [request budgets](adr/0005-extraction-call-budget.md#decision-and-local-budget). The hosted result row held a reference and metadata pointing to an encrypted Artifact. | Remote contention, private Bucket lifecycle, production scale, pricing and inference retention. |
 | Administration | Command Center transport, configuration revisions and preview, progress, operations and private evidence. Local browser verified role boundaries, conflicting edits and the stored page-nine total. | Hosted delegation, navigation, browser role matrix and release validation. |
 | Consumer | Local Drive adapter verified the same HTTP flow with synthetic data and a substitute release transport. | Per-installation workload grant, approved policy and deployed cross-release verification. No other repository was changed. |

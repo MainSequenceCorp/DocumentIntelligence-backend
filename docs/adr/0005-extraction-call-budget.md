@@ -4,8 +4,8 @@
 [ADR 0004](0004-coordination-and-snapshots.md) and the storage and verification
 steps in [ADR 0003](0003-batch-jobs-and-private-results.md). The [hosted comparison](../operations/README.md#successful-hosted-runs-on-30-december-2026)
 covers one nine-page PDF on `di-v0.1.5`. Larger batches were measured locally.
-The [direct read from batch status](#reading-and-auditing) was added locally
-after this release.
+Release `di-v0.1.6` [verified the direct read from batch status](../operations/README.md#direct-read-on-31-december-2026)
+in Production on 31 December.
 
 ## What we count
 
@@ -355,6 +355,13 @@ row before closing. In the [hosted trace](../operations/hosted-calls.csv),
 two runtime-context requests, one renewal, one unsuccessful publication
 transaction and one refresh read. The successful retry published the same
 verified result. The Job made one inference call and finished in 76.60 s.
+
+On `di-v0.1.6` the client skipped both listings and made one private result
+read. The [hosted trace](../operations/README.md#direct-read-on-31-december-2026)
+contains **32** MetaTables requests. The local budget of 13 includes the
+publication poll. Add eight earlier polls, one replay and one attempt check.
+The remaining nine requests were three runtime context reads, two rejected
+writes, two retry reads, one lease renewal and one execution refresh.
 
 MetaTables continue to hold operational metadata and opaque references only.
 Extracted values, excerpts, crops, document bytes and model responses stay

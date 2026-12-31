@@ -2517,3 +2517,146 @@ def test_slow_peer_does_not_block_refilling_a_free_slot(stack):
     s.svc.model = model
     assert BatchWorker(s.svc, receipt["batch_uid"]).execute()["status"] == "completed"
     assert refilled.is_set() and len(set(s.calls)) == len(s.calls) == 3
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_two_installations_overlap_during_admission_and_registration(stack, monkeypatch, legacy):
+    """Replay the two di-v0.1.6 conflict windows with deterministic scheduling."""
+    import time
+    from collections import Counter
+
+    from src.document_intelligence.schema_v1 import GUARD, GUARD_ID
+    from src.document_intelligence.store import Conflict
+
+    s = stack
+    repo = s.svc.store
+    if legacy:
+        # Exercise the compatibility path on the same local fixture.
+        with repo.engine.begin() as conn:
+            conn.execute(GUARD.delete())
+            conn.execute(GUARD.insert().values(uid=GUARD_ID, revision=1))
+    first, second = str(uuid4()), str(uuid4())
+    grant = dict(s.access[USER], owner_uid=USER, expires_at=time.time() + 1800)
+    s.access[USER] = {"installations": {first: grant, second: dict(grant)}}
+    artifact = str(uuid4())
+    source = ArtifactSource()
+    source.allowed = lambda *args: None
+    source.browse = lambda *args: [artifact]
+    s.svc.artifacts = source
+    s.svc.job_uid = str(uuid4())
+    launches = {}
+
+    def launch(**kwargs):
+        _, batch, _, token = kwargs["command_args"]
+        launches[batch] = (token, str(uuid4()))
+        return {"job_run_uid": launches[batch][1]}
+
+    s.svc.launcher = launch
+    selector = dict(kind="artifact_prefix", bucket_uid=str(uuid4()), prefix="incoming/")
+
+    def admit(installation):
+        response = s.post(
+            "batches/",
+            dict(SPEC, source=selector),
+            **{"X-DI-Installation-UID": installation, "Idempotency-Key": "same-key"},
+        )
+        assert response.status_code == 202
+        key = response.json()["batch_uid"]
+        return BatchWorker(s.svc, key, *launches[key])
+
+    calls = Counter()
+    read, write, put = repo.read, repo.write, s.svc.vault.put
+
+    def track_read(query):
+        calls["reads"] += 1
+        return read(query)
+
+    def track_write(steps):
+        if not calls["interleaved"] and any(step.label == "document_version" for step in steps):
+            # The other worker publishes between this registration read and commit.
+            calls["interleaved"] += 1
+            assert peer.execute()["status"] == "completed"
+        calls["transactions"] += 1
+        try:
+            write(steps)
+        except Conflict:
+            calls["rejected"] += 1
+            raise
+
+    monkeypatch.setattr(repo, "read", track_read)
+    monkeypatch.setattr(repo, "write", track_write)
+    peer = admit(first)
+
+    def stage(*args, **kwargs):
+        # The peer claims during the second installation's selector upload.
+        monkeypatch.setattr(s.svc.vault, "put", put)
+        claimed = peer.open_batch()
+        monkeypatch.setattr(peer, "open_batch", lambda: claimed)
+        return put(*args, **kwargs)
+
+    monkeypatch.setattr(s.svc.vault, "put", stage)
+    current = admit(second)
+    assert current.execute()["status"] == "completed"
+    assert len(launches) == source.reads == len(set(s.calls)) == len(s.calls) == 2
+    assert calls["interleaved"] == 1
+    assert calls["rejected"] == (2 if legacy else 0)
+    assert calls["reads"] == (8 if legacy else 6)
+    assert calls["transactions"] == (12 if legacy else 10)
+
+
+@pytest.mark.parametrize("size", [1, 3])
+@pytest.mark.parametrize("renew_first", [False, True])
+def test_lease_timer_and_close_serialize_without_retry(stack, monkeypatch, size, renew_first):
+    from collections import Counter
+    from threading import Event
+
+    s = stack
+    receipt = prefix_batch(s, [str(uuid4()) for _ in range(size)])
+    worker = BatchWorker(s.svc, receipt["batch_uid"])
+    repo = s.svc.store
+    read, write, renew = repo.read, repo.write, repo.renew
+    calls = Counter()
+    entered, finish = Event(), Event()
+
+    def counted(query):
+        calls["read"] += 1
+        return read(query)
+
+    def pause(*args, **kwargs):
+        entered.set()
+        assert finish.wait(5)
+        return renew(*args, **kwargs)
+
+    def observed(steps):
+        labels = {step.label for step in steps}
+        if "result" in labels and "execution" in labels:
+            # Timer wakes up after the final checkpoint has begun. No DB call.
+            assert worker.stop.is_set()
+            worker.renew_lease()
+            calls["close"] += 1
+        calls["renew" if "renew" in labels else "business"] += 1
+        write(steps)
+
+    monkeypatch.setattr(repo, "read", counted)
+    monkeypatch.setattr(repo, "write", observed)
+    monkeypatch.setattr(repo, "renew", pause)
+    checkpoint = worker.checkpoint
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def overlap(*args, **kwargs):
+            if renew_first and kwargs.get("closing"):
+                future = pool.submit(worker.renew_lease)
+                assert entered.wait(5)
+                finish.set()
+                result = checkpoint(*args, **kwargs)
+                future.result(timeout=5)
+                return result
+            return checkpoint(*args, **kwargs)
+
+        monkeypatch.setattr(worker, "checkpoint", overlap)
+        assert worker.execute()["status"] == "completed"
+
+    assert calls == Counter(read=2, business=2 + size, renew=int(renew_first), close=1)
+    assert len(set(s.calls)) == len(s.calls) == size
+    row = repo.transact(lambda tx: tx.get("batch_execution", worker.scope, worker.launch))
+    assert row["state"] == "finished" and row["revision"] == 2 + int(renew_first)

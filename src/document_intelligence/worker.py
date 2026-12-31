@@ -191,6 +191,8 @@ class BatchWorker:
         self.owner = uid()
         self.stop = Event()
         self.renewed = Event()
+        self.lease_lock = Lock()
+        self.execution = None
         self.writer = Lock()
         self.prediction = None
         self.staged = {}
@@ -251,7 +253,9 @@ class BatchWorker:
             lease_until=time.time() + LEASE,
         )
 
-    def checkpoint(self, fn, *rows, policy=False, first=None, predict=False, prime=False):
+    def checkpoint(
+        self, fn, *rows, policy=False, first=None, predict=False, prime=False, closing=False
+    ):
         reads = [
             lookup("batch", self.scope, uid=self.key),
             lookup("batch_execution", self.scope, uid=self.launch),
@@ -263,6 +267,15 @@ class BatchWorker:
         with self.writer:
             if predict:
                 first, self.prediction = self.prediction, None
+            if closing:
+                # No more dispatches. Drain a renewal already in flight and
+                # prevent the timer from writing after the terminal commit.
+                # Only a confirmed CAS can replace a predicted lease. The
+                # partition, owner, epoch and exact execution checks still apply.
+                with self.lease_lock:
+                    self.stop.set()
+                    if first and first.predicted and self.execution:
+                        first.loaded["batch_execution", self.launch] = self.execution
             value, committed = self.svc.store.transact(
                 lambda tx: (fn(tx), tx), preload=reads, first=first
             )
@@ -293,11 +306,21 @@ class BatchWorker:
         )
         return b
 
+    def renew_lease(self):
+        with self.lease_lock:
+            if self.stop.is_set():
+                return
+            revision = self.execution["revision"]
+            updated = self.svc.store.renew(
+                self.scope, self.key, self.launch, LEASE, revision=revision
+            )
+            self.execution = dict(self.execution, revision=revision + 1, updated=updated)
+            self.renewed.set()
+
     def heartbeat(self):
         while not self.stop.wait(30):
             try:
-                self.svc.store.renew(self.scope, self.key, self.launch, LEASE)
-                self.renewed.set()
+                self.renew_lease()
             except Exception:
                 self.stop.set()
 
@@ -368,7 +391,14 @@ class BatchWorker:
                         return self.claim_checked(tx, b), None, exc.code
             return self.claim_checked(tx, b, **(plan.checkpoint if plan else {})), plan, problem
 
-        return self.svc.store.transact(acquire, preload=reads, first=snapshot)
+        result, committed = self.svc.store.transact(
+            lambda tx: (acquire(tx), tx), preload=reads, first=snapshot
+        )
+        batch = result[0]
+        self.execution = committed.get(
+            "batch_execution", batch["scope"], batch["details"]["launch"]
+        )
+        return result
 
     def list_sources(self, p, d):
         svc = self.svc
@@ -1160,10 +1190,8 @@ class BatchWorker:
                     lookup("budget_reservation", self.scope, uid=saved["reservation"]),
                 ]
             )
-        # A heartbeat advances the execution row independently. Refresh it
-        # before closing instead of submitting a known stale execution guard.
         published, closed = self.checkpoint(
-            finalize, *reads, policy=True, predict=not (close and self.renewed.is_set())
+            finalize, *reads, policy=True, predict=True, closing=close
         )
 
         if candidate and not published:
@@ -1407,7 +1435,8 @@ class BatchWorker:
             *reads,
             policy=True,
             first=snapshot,
-            predict=snapshot is None and not (close and self.renewed.is_set()),
+            predict=snapshot is None,
+            closing=close,
         )
 
     def process_many(self, items):
@@ -1584,7 +1613,7 @@ class BatchWorker:
                 else:
                     for item in items:
                         process(item)
-            return self.checkpoint(lambda tx: self.close(tx, problem), members)
+            return self.checkpoint(lambda tx: self.close(tx, problem), members, closing=True)
         finally:
             self.stop.set()
             timer.join()

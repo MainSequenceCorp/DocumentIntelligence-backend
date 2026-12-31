@@ -60,7 +60,7 @@ def test_migration_and_guarded_sdk_transactions(tmp_path, monkeypatch):
         lambda tx: tx.add("batch_execution", "a", parent="batch", state="running")
     )
     token = execution["uid"]
-    repository.renew("a", "batch", token, 120)
+    repository.renew("a", "batch", token, 120, revision=1)
 
     def finish(tx):
         assert not tx.rows("batch", "a", state=("queued", "running"))
@@ -76,7 +76,7 @@ def test_migration_and_guarded_sdk_transactions(tmp_path, monkeypatch):
         ),
     )
     with pytest.raises(store.Conflict):
-        repository.renew("a", "batch", token, 120)
+        repository.renew("a", "batch", token, 120, revision=3)
 
     def seed(tx):
         version = tx.add("document_version", "a")
@@ -371,7 +371,9 @@ def test_heartbeat_fences_stale_recovery_without_invalidating_business_snapshot(
     expiry.change("batch_execution", expiry.get("batch_execution", "a", token), state="expired")
     business = store.Unit(repo)
     assert not business.rows("document", "a")
-    repo.renew("a", "batch", token, 120)
+    repo.renew("a", "batch", token, 120, revision=1)
+    with pytest.raises(store.Conflict):
+        repo.renew("a", "batch", token, 120, revision=1)
     with pytest.raises(store.Conflict):
         repo.commit(expiry)
     business.add("document", "a")
@@ -379,14 +381,14 @@ def test_heartbeat_fences_stale_recovery_without_invalidating_business_snapshot(
     assert repo.transact(lambda tx: tx.get("batch_execution", "a", token))["state"] == "running"
     for scope, batch in (("other", "batch"), ("a", "different")):
         with pytest.raises(store.Conflict):
-            repo.renew(scope, batch, token, 120)
+            repo.renew(scope, batch, token, 120, revision=2)
     repo.transact(
         lambda tx: tx.change(
             "batch_execution", tx.get("batch_execution", "a", token), state="finished"
         )
     )
     with pytest.raises(store.Conflict):
-        repo.renew("a", "batch", token, 120)
+        repo.renew("a", "batch", token, 120, revision=3)
 
 
 def test_scoped_snapshot_pages_and_stale_refill(tmp_path):

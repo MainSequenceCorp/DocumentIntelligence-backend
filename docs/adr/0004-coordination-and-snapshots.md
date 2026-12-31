@@ -94,7 +94,8 @@ last update must be less than 120 seconds old. It advances the execution revisio
 and timestamp independently of the business guard. Recovery checks the effective
 expiry again and compares the execution revision inside its guarded write.
 A renewal racing expiry rolls back the stale takeover. Closing a launch also
-checks its revision. Owner and epoch checks fence prior workers. Legacy rows
+checks its revision. [ADR 0006](0006-scoped-guards-and-polling.md#lease-renewal-and-final-publication)
+orders the last renewal and close. Owner and epoch checks fence prior workers. Legacy rows
 still use the batch expiry. Drain workers before rolling back to a release
 whose recovery Job only understands the legacy expiry.
 

@@ -290,16 +290,24 @@ class Store:
                 compile_sqlalchemy_statements(statements, operation="update")
             )
 
-    def renew(self, scope, batch, token, lifetime):
+    def renew(self, scope, batch, token, lifetime, *, revision):
         execution = TABLES["batch_execution"]
         now = time.time_ns() // 1000
         stmt = (
             execution.update()
-            .filter_by(**self.tenant, scope=scope, parent=batch, uid=token, state="running")
+            .filter_by(
+                **self.tenant,
+                scope=scope,
+                parent=batch,
+                uid=token,
+                state="running",
+                revision=revision,
+            )
             .where(execution.c.updated > now - lifetime * 1_000_000, execution.c.updated < now)
             .values(updated=now, revision=execution.c.revision + 1)
         )
         self.write([GuardedStatement(stmt, expect_rows=1, label="renew")])
+        return now
 
     def transact(self, fn, *, preload=(), first=None):
         """Continue staged reads or try one guarded write from a committed predecessor.

@@ -303,6 +303,55 @@ records the tenancy and the managed Azure rollout.
 | Hosted validation stop, 2026-12-30 | On `di-v0.1.3` the same synthetic source returned a JobRun ID in 22.5 seconds and replayed in 7.4 seconds. The Job made one inference. Unrequested line fields triggered `field_invalid` and no result was published. There were 4 admission and 17 worker data requests, 1 runtime-context request and no conflicts. Exclude this incomplete run from the successful extraction comparison. |
 | Still unverified | Connector delegation, concurrent remote MetaTables performance, input revocation, provider retention and deletion, hosted iframe transport and real scan accuracy. |
 
+### Scoped guards on 31 December 2026
+
+Production [`di-v0.1.7`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/0a801ea5044b24d94772b37613a77c39f84b658f)
+passed all six workflow steps, migration 0001, image checks, blank PDF decoding
+and private storage verification. Activation rotated the original revision
+and created the launch counter with no active execution records. The test
+reused the same 9,510-byte synthetic Artifact, provider, model, field order
+and access limits as 0.1.6. A fresh installation allowed one inference.
+
+Batch `2ce98efc-d0fe-4156-a9d6-04a672a885f0` and JobRun
+`f9738771-69c8-4efb-85e8-e1e8df3f65da` survived same-key replay. Polls
+after delays of 20, 20 and 10 seconds saw discovery, running and completion.
+The third returned the authenticated result link. The client never requested
+a listing or JobRun before the final attempt check.
+
+| Metric | di-v0.1.6 | di-v0.1.7 |
+| --- | ---: | ---: |
+| Submission to 202 in seconds | 24.14 | 16.83 |
+| Replay in seconds | 2.93 | 2.92 |
+| Job execution in seconds | 70.58 | 67.11 |
+| Model request in seconds | 10.01 | 7.96 |
+| Submission to private JSON in seconds | 105.66 | 90.41 |
+| Submission to all citations in seconds | 114.43 | 99.25 |
+| Submission through attempt check in seconds | 118.04 | 103.25 |
+| Client HTTP requests | 14 | 8 |
+| Progress polls | 9 | 3 |
+| Direct dependencies | 81 | 64 |
+| MetaTables requests through first JSON | 29 | 19 |
+| MetaTables requests through attempt check | 32 | 22 |
+| SQL statements through attempt check | 149 | 117 |
+| Rejected transactions | 2 | 1 |
+
+[The sanitized trace](hosted-calls.csv) contains 3 admission, 10 worker,
+1 replay, 3 progress, 2 result, 2 evidence and 1 attempt-check MetaTables
+requests. The 64 direct calls include 16 Secret requests, down from 23.
+The 12 Artifact, 2 Bucket and 3 vault calls were unchanged. Neither admission
+nor registration conflicted. The worker's final transaction did conflict
+with its own heartbeat. The logged guard was `execution` at statement 1.
+The rejected write, runtime context refresh and reread added three requests.
+The retry published the verified private result at 12:30:35 UTC.
+
+The verifier matched all nine page hashes, all five expected values and
+the six page 1 and page 9 citation offsets without warnings. The encrypted
+Artifact held 3,402 bytes. The one attempt and one result matched the
+provider receipt. Operational rows contained no invoice values. One read
+audit and one evidence audit were present. Disabling the temporary policy,
+removing its isolated grant and three storage bindings restored HTTP 403.
+Pre-existing permissions were preserved.
+
 ### Direct read on 31 December 2026
 
 The Production workflow for [`di-v0.1.6`](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/commit/418c94842e0fc45392bbeedf826f20a5d84aeabd)
@@ -364,8 +413,10 @@ Admission spent 11.43 seconds on MetaTables including context, 5.41 on
 private selector storage, 4.05 on Job lookup and launch, 1.50 on the grant
 and 1.74 on other work and transport. A rejected transaction, context
 refresh and reread took 3.95 seconds combined. The worker also retried
-registration after HTTP 409, before inference. The traces do not identify
-the competing writer. Both retries preserved the staged data. Only one
+registration after HTTP 409, before inference. The benchmark trace alone omitted the peer.
+[ADR 0006](../adr/0006-scoped-guards-and-polling.md#why-one-document-can-conflict)
+matches a separate extraction worker's successful transaction to each stale
+snapshot window. Both retries preserved the staged data. Only one
 provider call and one result were recorded.
 
 All nine native page hashes and all six citation offsets matched the source.

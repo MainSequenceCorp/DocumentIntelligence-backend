@@ -350,8 +350,8 @@ Replaying the old diagnostic request volume locally gives **26** measured
 calls, comprising 8 core, 1
 replay, 5 polls, 10 supplementary reads and audits, and 2 evidence calls.
 The comparable hosted baseline is 56 data calls after excluding one runtime
-lookup and two renewals from 59. A renewed singleton refreshes its execution
-row before closing. In the [hosted trace](../operations/hosted-calls.csv),
+lookup and two renewals from 59. Earlier releases refreshed a renewed execution
+before closing. ADR 0006 uses the acknowledged renewal directly. In the [hosted trace](../operations/hosted-calls.csv),
 `di-v0.1.5` used **31** requests. The five beyond the local 26 comprise
 two runtime-context requests, one renewal, one unsuccessful publication
 transaction and one refresh read. The successful retry published the same

@@ -141,6 +141,74 @@ Invalid lists return 422, excess content returns 413 and any unknown ID
 returns 404 without disclosing other items. The whole request is audited
 once. A missing or expired original prevents verification.
 
+## Invoice diagnostics
+
+The [issue 2](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/issues/2)
+candidate keeps HTTP v1 and `document-result@v1`. The current hosted release
+must be checked separately. For a multilingual purchase test select a policy
+whose `GET capabilities/` entry explicitly reports `"number_format": "auto"`.
+This is an operator setting on a published purchase policy. It is never a
+per-upload override. Older releases can omit this field. Do not infer mixed
+support if it is absent. English (`en`, default) and German (`de`) remain
+explicit fixed formats. New purchase results identify `document@3` in
+`provenance.task_version`. An existing version or idempotent retry can still
+refer to an older run.
+
+A rejected mutation has an HTTP status and fixed fields. This is a complete
+synthetic 422 response.
+
+```json
+{"code":"pdf_unsupported_content","retryable":false,"request_uid":"06034766-73a8-48ef-926a-c0dbf721d359"}
+```
+
+| HTTP | Codes | Caller action |
+| --- | --- | --- |
+| 409 | `input_mismatch`, `revision_conflict`, `head_conflict`, `idempotency_conflict` | Reconcile the original and the existing revision before resubmission. |
+| 413 or 415 | `input_size`, `input_too_large`, `media_mismatch`, `unsupported_media`, `unsupported_type` | Check bytes, media and encoding. Preserve the original. |
+| 422 | `invalid_metadata`, `invalid_parts`, `invalid_request` | Correct the request structure. |
+| 422 | `invalid_pdf`, `invalid_image`, `pdf_encrypted`, `pdf_unsupported_content` | Show a safe reason. Obtain a valid authorized original. Never strip actions or rewrite the file. |
+| 422 | `pdf_page_limit`, `image_limit`, `policy_limit` | Hold the file and review input limits. Do not split it or switch provider. |
+| 503 | `decoder_timeout`, `decoder_unavailable`, `service_unavailable` | Respect retry advice and use the same key and bytes for a bounded retry. |
+
+Once accepted, read the run's `status_url`. HTTP 200 on that GET only
+confirms the status was read. For example, a held run can contain these fields.
+
+```json
+{"status":"needs_review","attempt_count":1,"error_code":"citation_ambiguous","result_available":false,"warning_codes":[]}
+```
+
+| Run fields | Interpretation |
+| --- | --- |
+| `failed` and `provider_input_refused`, `provider_access_denied`, `provider_throttled`, `provider_unavailable` or `provider_failed` | The provider failed. Record the safe code and run ID. No automatic new extraction. |
+| `needs_review` and `dispatch_unknown` | Reconcile the existing attempt. An additional call could double bill. |
+| `needs_review` and `citation_unverified`, `citation_ambiguous`, `value_not_cited`, `date_not_cited`, `invalid_date`, `date_ambiguous`, `date_label_conflict`, `amount_label_conflict`, `amount_ambiguous` or `currency_conflict` | Verification could not establish one supported value. No result or evidence link is available. |
+| `failed` and `pdf_text_limit` or `document_decode_failed` | The decoder failed during processing. Inspect the existing run before any new work. |
+| `result_available=true` with `visual_review`, missing fields or other warnings | Open the authorized result and evidence privately for human review. Keep it out of automatic downstream acceptance. |
+
+Treat unrecognized terminal codes as held. Use a fixed message for each code.
+Exclude source text, filenames, URLs, prompts, model output and error bodies
+from telemetry. The HTTP request UID, run UID and batch UID are separate.
+Never use an inference or JobRun status as the document publication signal.
+
+### Release and integration gates
+
+1. Use the existing approved release workflow only after explicit authorization
+   for the exact commit, push and Production tag. Check the API, migration,
+   extraction, recovery and cleanup images against that commit. Verify the
+   effective policy with capabilities before use.
+2. Separately authorize the model binding, region, history retention, input and
+   result expiry, budget, operator and exact caller/owner/installation grant.
+   Use a fresh partition, upload only, no folder or administrative permissions.
+   Exercise the authorized site against isolated downstream storage. Verify a
+   pinned version, original digest, one dispatch, citations, replay, duplicate
+   handling and denial after cleanup. The downstream owner decides admission.
+3. If all clients run on the same trusted workstation, the
+   [local API](../operations/README.md#local-development) is a separate option
+   with its own approval for real data and recorded inference. Use loopback
+   only, the signed-in desktop identity, a private empty store and a dedicated
+   expiring grant. Run local recovery for queued work. Do not expose this API
+   through a tunnel or claim it verifies a deployed workload identity.
+
 ## Manage revisions
 
 Use `profiles/`, `policies/` and `provider-bindings/` for listing and creation. A draft takes `{"key":"sample","config":{...}}`. Fetch `{collection}/{uid}/` and pass its ETag as `If-Match` on PATCH, check, preview, publish, disable and revoke. A stale revision returns 412. Edits replace the complete draft config. Check the saved binding at `provider-bindings/{uid}/check/` without model inference. Preview a policy at `policies/{uid}/preview/` with the explicit extraction request. A preview consumes quota and pins a private draft snapshot. Publishing requires independent permission. Disabling blocks new work. Revocation fences queued work and publication. Use `GET operations/summary/` for scoped counts.

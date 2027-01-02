@@ -35,6 +35,7 @@ class AvailablePolicy(Model):
     media: list[Media]
     max_pages: int
     max_bytes: int
+    number_format: Literal["en", "de", "auto"] = "en"
     mode: str
 
 

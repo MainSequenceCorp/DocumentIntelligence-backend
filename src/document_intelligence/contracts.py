@@ -180,7 +180,7 @@ class PolicyConfig(Model):
     max_bytes: int = Field(default=16777216, gt=0, le=16777216)
     max_pages: int = Field(default=100, ge=1, le=100)
     calls_per_day: int = Field(default=100, ge=1, le=10000)
-    number_format: Literal["en", "de"] = "en"
+    number_format: Literal["en", "de", "auto"] = "en"
     inference_content_ttl: int | None = Field(
         # Old receipt digests must remain valid when this opt-in field is absent.
         exclude_if=lambda value: value is None,

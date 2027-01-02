@@ -31,7 +31,9 @@ def verify_policy(tx, policy):
     if cfg["mode"] == "native_pdf":
         require(set(policy["media"]) == {"application/pdf"}, 422, "incompatible_media")
     for ref in policy["profiles"]:
-        by_ref(tx, "profiles", ref)
+        profile = by_ref(tx, "profiles", ref)
+        if policy.get("number_format") == "auto":
+            require(profile["details"]["config"]["template"] == "purchase", 422, "invalid_policy")
     return binding
 
 
@@ -55,7 +57,9 @@ def settings(tx, p, spec, preview=None):
     )
     binding = verify_policy(tx, pc)
     snapshot = dict(
-        task_version="document@2",
+        task_version="document@3"
+        if profile["details"]["config"]["template"] == "purchase"
+        else "document@2",
         profile=profile["details"]["config"],
         policy=pc,
         binding=binding["details"]["config"],

@@ -294,6 +294,7 @@ class Service:
                             media=cfg["media"],
                             max_pages=cfg["max_pages"],
                             max_bytes=cfg["max_bytes"],
+                            number_format=cfg["number_format"],
                             mode=bindings[cfg["binding"]]["mode"],
                         )
                     )

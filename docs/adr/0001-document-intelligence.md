@@ -449,6 +449,28 @@ sequenceDiagram
 
 ## 6. Processing and evidence
 
+### Amendment · Verifiable invoice intake, 2 January 2027
+
+[Issue 2](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/issues/2)
+reported three rejected uploads and nine runs without an available result.
+The original rejection reasons are unknown. Treat the cases below as synthetic
+acceptance criteria. No original from the incident is needed for development.
+
+An ordinary PDF link can be inert evidence. Admit only simple link annotations
+whose sole action is a well-formed HTTP, HTTPS or mail address. Never load a
+destination or change the original. Reject action chains, additional actions,
+scripts, files, forms, launch actions and other unsupported active content.
+Report a fixed input reason separately from decoder unavailability. Keep
+private text, links, provider responses, parser messages and prompts out of
+errors, progress records and logs.
+
+The [verification amendment](0002-one-pass-visual-extraction.md#invoice-evidence-in-document3)
+pins new purchase requests to a revised task. Keep the v1 envelope, caller and
+installation checks, expiry, budget, publication and retry rules. A caller
+must retain the distinction between an upload rejected before inference, a
+failed dispatch, a held run with no publishable facts and a private result
+requiring visual or other review. See the [caller contract](../contracts/README.md#invoice-diagnostics).
+
 ### Read and classify
 
 1. **Admit.** Authorize the requested purpose, resolve the exact profile and policy,

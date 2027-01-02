@@ -540,6 +540,12 @@ export interface components {
             media: ("application/pdf" | "image/png" | "image/jpeg")[];
             /** Mode */
             mode: string;
+            /**
+             * Number Format
+             * @default en
+             * @enum {string}
+             */
+            number_format: "en" | "de" | "auto";
             /** Profiles */
             profiles: string[];
             /** Purposes */
@@ -922,7 +928,7 @@ export interface components {
              * @default en
              * @enum {string}
              */
-            number_format: "en" | "de";
+            number_format: "en" | "de" | "auto";
             /** Profiles */
             profiles: string[];
             /** Purposes */

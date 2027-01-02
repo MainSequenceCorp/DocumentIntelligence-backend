@@ -144,6 +144,22 @@ class PublicationInterrupted(RuntimeError):
     """Stop the worker until recovery has inspected the private result."""
 
 
+def provider_failure(response):
+    """Keep operator diagnostics finite. Provider text may contain the original."""
+    if response.status == "unknown":
+        return "needs_review", "dispatch_unknown"
+    code = getattr(response, "error_code", None)
+    if code in ("provider_http_400", "provider_http_413", "provider_http_422"):
+        return "failed", "provider_input_refused"
+    if code in ("provider_http_401", "provider_http_403"):
+        return "failed", "provider_access_denied"
+    if code == "provider_http_429":
+        return "failed", "provider_throttled"
+    if code in ("provider_http_500", "provider_http_502", "provider_http_503", "provider_http_504"):
+        return "failed", "provider_unavailable"
+    return "failed", "provider_failed"
+
+
 @dataclass(frozen=True)
 class Publication:
     """Only metadata from a verified private result may enter a transaction."""
@@ -1067,10 +1083,7 @@ class BatchWorker:
             if response.status in ("admitted", "dispatching"):
                 status, code = "waiting_provider", "request_pending"
             elif response.status != "completed":
-                status, code = (
-                    "needs_review",
-                    "dispatch_unknown" if response.status == "unknown" else "provider_failed",
-                )
+                status, code = provider_failure(response)
             else:
                 payload = engine.parse_response(response, run, version, raw, images)
                 data = private_result(
@@ -1102,11 +1115,7 @@ class BatchWorker:
         except InferenceExecutionError as exc:
             response = exc.result
             request_uid = response.request_uid
-            status, code = (
-                ("needs_review", "dispatch_unknown")
-                if response.status == "unknown"
-                else ("failed", "provider_failed")
-            )
+            status, code = provider_failure(response)
         except AuthError:
             status, code, preflight = "failed", "authentication_failed", sent and not request_uid
         except ApiError as exc:

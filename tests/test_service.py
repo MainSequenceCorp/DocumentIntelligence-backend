@@ -1963,7 +1963,7 @@ def test_header_only_preserves_validation_of_unsolicited_lines(stack, extra_line
     else:
         assert r["status"] == "completed"
         payload = s.client.get(receipt["status_url"] + "result/").json()
-        assert payload["provenance"]["task_version"] == "document@2"
+        assert payload["provenance"]["task_version"] == "document@3"
         assert payload["segments"][0]["line_items"] == []
 
 
@@ -2660,3 +2660,245 @@ def test_lease_timer_and_close_serialize_without_retry(stack, monkeypatch, size,
     assert len(set(s.calls)) == len(s.calls) == size
     row = repo.transact(lambda tx: tx.get("batch_execution", worker.scope, worker.launch))
     assert row["state"] == "finished" and row["revision"] == 2 + int(renew_first)
+
+
+def test_v1_pinned_mail_printout_with_original_evidence(stack):
+    from base64 import b64decode
+
+    from reportlab.pdfgen.canvas import Canvas
+
+    s = stack
+    fields = ["supplier_name", "document_number", "issue_date", "currency", "total"]
+
+    def publish(collection, name, config):
+        row = s.post(collection + "/", dict(key=name, config=config)).json()
+        response = s.post(collection + "/" + row["uid"] + "/publish/", {}, **{"If-Match": "1"})
+        assert response.status_code == 200
+        return row["ref"]
+
+    profile = publish("profiles", "international", dict(template="purchase", fields=fields))
+    policy = publish(
+        "policies",
+        "international",
+        dict(POLICY, profiles=[profile], number_format="auto", calls_per_day=1),
+    )
+    installation = str(uuid4())
+    grant = dict(
+        roles=["submit", "read", "evidence"],
+        purposes=[SPEC["purpose"]],
+        policies=[policy],
+        owner_uid=str(uuid4()),
+        expires_at=4102444800,
+        partition="synthetic-mail",
+    )
+    s.access[OTHER] = {"installations": {installation: grant}}
+    delegated = {**headers(user=OTHER), "X-DI-Installation-UID": installation}
+    caps = s.client.get(BASE + "capabilities/", headers=delegated).json()
+    assert [(p["ref"], p["number_format"]) for p in caps["policies"]] == [(policy, "auto")]
+    doc = s.post("documents/", dict(external_key="mail-sample"), **delegated).json()["document_uid"]
+
+    stream = io.BytesIO()
+    canvas = Canvas(stream, invariant=True)
+    for lines in [
+        [
+            "Rechnung",
+            "Kopie",
+            "Rechnung",
+            "Musterwerk GmbH",
+            "Belegnummer :",
+            "RE-0062",
+            "Ausgestellt 8. März",
+            "2026",
+        ],
+        ["Rechnung", "Gesamtbetrag :", "€ 1.234,56"],
+    ]:
+        for i, line in enumerate(lines):
+            canvas.drawString(40, 710 - 24 * i, line)
+        canvas.linkURL("https://example.invalid/do-not-follow", (40, 680, 200, 710))
+        canvas.showPage()
+    canvas.save()
+    raw = stream.getvalue()
+    meta = dict(
+        source_revision="mail-1",
+        expected_head_revision=0,
+        advance_head=False,
+        content_sha256=sha256(raw).hexdigest(),
+        byte_length=len(raw),
+        media_type="application/pdf",
+        input={"kind": "upload"},
+        extraction=dict(SPEC, profile=profile, policy=policy, fields=fields),
+    )
+    fields_out = [
+        fact("supplier_name", "Musterwerk GmbH", "Musterwerk GmbH", 1),
+        fact("document_number", "RE-0062", "Belegnummer: RE-0062", 1),
+        fact("issue_date", "2026-03-08", "Ausgestellt 8. März 2026", 1),
+        fact("currency", "EUR", "Gesamtbetrag: € 1.234,56", 2),
+        fact("total", "1234.56", "Gesamtbetrag: € 1.234,56", 2),
+    ]
+    requests = []
+
+    def invoke(request, *args):
+        requests.append(request)
+        reply = model_response(request, *args)
+        reply.output["content"]["segments"] = [
+            part(1, 2, "supplier_invoice", "Rechnung Musterwerk GmbH", fields_out)
+        ]
+        return reply
+
+    s.svc.model = invoke
+    path = BASE + f"documents/{doc}/versions/"
+
+    def submit():
+        return s.client.post(
+            path,
+            data=dict(metadata=json.dumps(meta)),
+            files={"file": ("synthetic.pdf", raw, "application/pdf")},
+            headers={**delegated, "Idempotency-Key": "mail-version"},
+        )
+
+    submitted = submit()
+    assert submitted.status_code == 202, submitted.text
+    sent = submitted.json()
+    assert submit().json() == sent
+    readback = s.client.get(path + sent["version_uid"] + "/", headers=delegated).json()
+    assert readback["implicit_run_uid"] == sent["run_uid"]
+    assert readback["content_sha256"] == meta["content_sha256"]
+    assert s.client.get(BASE + f"documents/{doc}/", headers=delegated).json()["head_revision"] == 0
+    recover(s.svc)
+    recover(s.svc)
+    (request,) = requests
+    question, pdf = request["messages"][1]["content"]
+    assert pdf["type"] == "document" and b64decode(pdf["data"]) == raw
+    assert "Musterwerk" not in request["messages"][0]["content"] + question["text"]
+    assert "one continuous passage" in request["messages"][0]["content"]
+    status = s.client.get(sent["status_url"], headers=delegated).json()
+    assert status["status"] == "completed" and status["result_available"], status
+    result_url = sent["status_url"] + "result/"
+    result = s.client.get(result_url, headers=delegated).json()
+    assert result["provenance"]["task_version"] == "document@3"
+    segment = result["segments"][0]
+    assert {k: v["value"] for k, v in segment["fields"].items()} == {
+        f["name"]: f["value"] for f in fields_out
+    }
+    keys = [
+        row["citations"][0]["citation_uid"]
+        for row in [segment, *(segment["fields"][k] for k in fields)]
+    ]
+    evidence = sent["status_url"] + "evidence/"
+    excerpts = s.client.post(evidence, json={"citation_uids": keys}, headers=delegated).json()[
+        "items"
+    ]
+    assert [i["text"] for i in excerpts] == [
+        "Rechnung\nMusterwerk GmbH",
+        "Musterwerk GmbH",
+        "Belegnummer :\nRE-0062",
+        "Ausgestellt 8. März\n2026",
+        "Gesamtbetrag :\n€ 1.234,56",
+        "Gesamtbetrag :\n€ 1.234,56",
+    ]
+    assert s.client.get(result_url, headers=headers()).status_code == 404
+    assert (
+        s.client.get(
+            result_url, headers={**delegated, "X-DI-Installation-UID": str(uuid4())}
+        ).status_code
+        == 403
+    )
+    grant["expires_at"] = 1
+    assert submit().status_code == 403
+    assert (
+        s.client.post(evidence, json={"citation_uids": keys}, headers=delegated).status_code == 403
+    )
+    assert len(requests) == 1
+    assert [
+        r["state"] for r in s.svc.store.transact(lambda tx: tx.rows("budget_reservation", None))
+    ] == ["settled"]
+    for secret in [b"RE-0062", b"Musterwerk", b"1234.56", b"do-not-follow"]:
+        assert secret not in (s.root / "local.db").read_bytes()
+
+
+@pytest.mark.parametrize(
+    "reason,lines,quote,value",
+    [
+        ("citation_ambiguous", ["Total: 7.00", "Total: 7.00"], "Total: 7.00", "7.00"),
+        ("value_not_cited", ["Total: 7.00"], "Total: 7.00", "8.00"),
+        ("citation_unverified", ["Total: 7.00"], "Total: 8.00", "8.00"),
+        ("currency_conflict", ["Total: € 7.00"], "Total: € 7.00", "7.00"),
+        ("amount_ambiguous", ["Total: 7.00 or 8.00"], "Total: 7.00 or 8.00", "7.00"),
+        ("amount_ambiguous", ["Total: 7.00", "Total: 8.00"], "Total: 7.00", "7.00"),
+        ("currency_conflict", ["Total: 7.00 EUR"], "Total: 7.00", "7.00"),
+    ],
+)
+def test_unverifiable_invoice_is_held_without_redispatch(stack, reason, lines, quote, value):
+    raw = text_pdf([["Invoice", "Currency: USD", *lines]])
+    reply_with(
+        stack,
+        [
+            part(
+                1,
+                1,
+                "supplier_invoice",
+                "Invoice",
+                [fact("total", value, quote, 1), fact("currency", "USD", "Currency: USD", 1)],
+            )
+        ],
+    )
+    receipt = upload(stack, data=raw, key="hold").json()
+    recover(stack.svc)
+    replay = upload(stack, data=raw, key="hold").json()
+    for key in ("run_uid", "version_uid", "batch_uid", "status_url"):
+        assert replay[key] == receipt[key]
+    recover(stack.svc)
+    status = stack.client.get(receipt["status_url"]).json()
+    assert status["status"] == "needs_review" and status["error_code"] == reason
+    assert not status["result_available"] and len(stack.calls) == 1
+    assert not stack.svc.store.transact(lambda tx: tx.rows("result", None))
+
+
+def test_intake_failures_are_distinct_and_private(stack):
+    from pypdf import PdfWriter
+    from reportlab.pdfgen.canvas import Canvas
+
+    protected = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(150, 150)
+    writer.encrypt("synthetic-private")
+    writer.write(protected)
+    linked = io.BytesIO()
+    pdf = Canvas(linked, invariant=True)
+    pdf.linkURL("file:///synthetic-private", (1, 2, 3, 4))
+    pdf.showPage()
+    pdf.save()
+    for data, status, reason in [
+        (b"%PDF-1.6\nsynthetic-private", 422, "invalid_pdf"),
+        (protected.getvalue(), 422, "pdf_encrypted"),
+        (linked.getvalue(), 422, "pdf_unsupported_content"),
+        (b"synthetic-private", 415, "unsupported_media"),
+    ]:
+        response = upload(stack, data=data)
+        assert response.status_code == status
+        body = response.json()
+        assert set(body) == {"code", "retryable", "request_uid"}
+        assert body["code"] == reason and not body["retryable"]
+        assert "synthetic-private" not in response.text
+    assert not stack.calls
+    assert not stack.svc.store.transact(lambda tx: tx.rows("budget_reservation", None))
+
+
+def test_provider_failure_has_no_unsafe_detail_or_automatic_retry(stack):
+    def fail(*args):
+        stack.calls.append(args[1])
+        response = model_response(*args)
+        response.status = "failed"
+        response.error_code = "provider_http_503"
+        response.output = {"content": "synthetic-private"}
+        return response
+
+    stack.svc.model = fail
+    sent = upload(stack).json()
+    recover(stack.svc)
+    recover(stack.svc)
+    status = stack.client.get(sent["status_url"]).json()
+    assert status["status"] == "failed" and status["error_code"] == "provider_unavailable"
+    assert not status["result_available"] and len(stack.calls) == 1
+    assert "synthetic-private" not in json.dumps(status)
+    assert b"synthetic-private" not in (stack.root / "local.db").read_bytes()

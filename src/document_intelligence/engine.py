@@ -16,6 +16,7 @@ from uuid import uuid4
 from mainsequence.client import InferenceClient, inference_image_part, inference_pdf_part
 from pydantic import ValidationError
 
+from . import invoice_evidence
 from .contracts import LINES
 from .native_pdf import MAX_BYTES
 from .purchase import ClosedModel, ReviewRequired, citation, sha256, validate_value
@@ -40,8 +41,23 @@ def decode(raw, mode="inspect", **kwargs):
             check=True,
         )
         return json.loads(proc.stdout)
-    except (ValueError, subprocess.SubprocessError, OSError):
-        raise Fault(422, "document_decode_failed") from None
+    except subprocess.CalledProcessError as exc:
+        # Only the isolated decoder's fixed protocol crosses this boundary.
+        invalid = "invalid_pdf" if raw.startswith(b"%PDF-") else "invalid_image"
+        status, code = {
+            2: (422, invalid if mode == "inspect" else "document_decode_failed"),
+            3: (422, "pdf_encrypted"),
+            4: (422, "pdf_page_limit"),
+            5: (422, "pdf_unsupported_content"),
+            6: (415, "unsupported_media"),
+            7: (422, "image_limit"),
+            8: (422, "pdf_text_limit"),
+        }.get(exc.returncode, (503, "decoder_unavailable"))
+        raise Fault(status, code) from None
+    except subprocess.TimeoutExpired:
+        raise Fault(503, "decoder_timeout") from None
+    except (ValueError, OSError):
+        raise Fault(503, "decoder_unavailable") from None
 
 
 class Source(ClosedModel):
@@ -107,7 +123,7 @@ def selected_schema(groups):
 
 def read_reply(content, cfg):
     if (
-        cfg.get("task_version") == "document@2"
+        cfg.get("task_version") in ("document@2", "document@3")
         and isinstance(content, dict)
         and isinstance(content.get("segments"), list)
     ):
@@ -151,8 +167,8 @@ def prepare(raw, version, cfg):
                 ]
             )
     version_id = cfg.get("task_version", "document@1")
-    require(version_id in ("document@1", "document@2"), 409, "unsupported_task")
-    if version_id == "document@2":
+    require(version_id in ("document@1", "document@2", "document@3"), 409, "unsupported_task")
+    if version_id in ("document@2", "document@3"):
         groups = selections(cfg["fields"])
         schema = selected_schema(groups)
         directives = []
@@ -189,6 +205,10 @@ Return JSON only."""
     )
     if cfg["policy"]["number_format"] == "de":
         task += "\nGerman notation. Convert 1.234,56 to 1234.56 and DD.MM.YYYY to YYYY-MM-DD. Preserve the original spelling in the quote."
+    if version_id == "document@3":
+        task += "\n" + invoice_evidence.GUIDANCE
+        if cfg["policy"]["number_format"] == "auto":
+            task += "\nAccept English or German decimals only when unambiguous. For example, 1,234.56 and 1.234,56 mean 1234.56. Omit ambiguous 1,234. Dotted dates are day first."
     parts.insert(0, {"type": "text", "text": f"Read all {version['page_count']} physical pages."})
     binding = cfg["binding"]
     return dict(
@@ -277,6 +297,8 @@ def parse_response(response, run, version, raw, images):
         decode(raw, "text") if not images else {"texts": [""] * count, "decoder": "page-images@1"}
     )
     pages = text["texts"]
+    purchase_v3 = cfg.get("task_version") == "document@3"
+    indexed = {}
     segments = []
     visual_pages = set()
     style = cfg["policy"]["number_format"]
@@ -297,6 +319,10 @@ def parse_response(response, run, version, raw, images):
         def source(item):
             valid(first <= item.page <= last, "citation_page_invalid")
             if not images and pages[item.page - 1].strip() and not item.bbox:
+                if purchase_v3:
+                    if item.page not in indexed:
+                        indexed[item.page] = invoice_evidence.Page(pages[item.page - 1])
+                    return indexed[item.page].locate(item)
                 return citation(item, part, pages)
             box = item.bbox
             valid(
@@ -307,6 +333,8 @@ def parse_response(response, run, version, raw, images):
             visual_pages.add(item.page)
             warnings.add("visual_review")
             return dict(citation_uid=str(uuid4()), page=item.page, start=None, end=None, bbox=box)
+
+        monetary_codes = set()
 
         def fields(items, line=False):
             out = {}
@@ -321,7 +349,20 @@ def parse_response(response, run, version, raw, images):
                 )
                 where = source(fact)
                 valid(0 < len(fact.value) <= 500 and fact.value.isprintable(), "invalid_value")
-                if name in ("subtotal", "tax", "total", "quantity", "unit_price", "tax_rate"):
+                if purchase_v3:
+                    printed = (
+                        pages[fact.page - 1][where["start"] : where["end"]]
+                        if where["bbox"] is None
+                        else fact.quote
+                    )
+                    valid(0 < len(printed) <= 512, "citation_length_invalid")
+                    invoice_evidence.verify(fact, printed, style, line=line)
+                    if not line and name in ("subtotal", "tax", "total", "issue_date"):
+                        if where["bbox"] is None:
+                            monetary_codes.update(indexed[fact.page].header_context(where, name))
+                        elif name != "issue_date":
+                            monetary_codes.update(invoice_evidence.currencies(printed))
+                elif name in ("subtotal", "tax", "total", "quantity", "unit_price", "tax_rate"):
                     validate_number(fact.value, fact.quote, style)
                 elif name in ("issue_date", "inspection_date"):
                     validate_date(fact.value, fact.quote, style)
@@ -343,6 +384,9 @@ def parse_response(response, run, version, raw, images):
             else [source(part.evidence)]
         )
         headers = fields(part.fields)
+        if purchase_v3 and "currency" in headers:
+            monetary_codes.add(headers["currency"]["value"])
+        valid(len(monetary_codes) <= 1, "currency_conflict")
         lines = [fields(row, True) for row in part.line_items]
         valid(all(lines), "empty_line")
         if kind not in ("unrelated", "uncertain"):

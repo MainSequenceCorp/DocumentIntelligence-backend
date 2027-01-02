@@ -451,6 +451,16 @@
             "title": "Mode",
             "type": "string"
           },
+          "number_format": {
+            "default": "en",
+            "enum": [
+              "en",
+              "de",
+              "auto"
+            ],
+            "title": "Number Format",
+            "type": "string"
+          },
           "profiles": {
             "items": {
               "type": "string"
@@ -1678,7 +1688,8 @@
             "default": "en",
             "enum": [
               "en",
-              "de"
+              "de",
+              "auto"
             ],
             "title": "Number Format",
             "type": "string"

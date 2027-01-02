@@ -40,7 +40,7 @@ then a recorded provider UID if available.
 
 ### Pin the response schema to the selected fields
 
-New settings include `document@2` in the digest and result provenance. Generate
+Starting with `document@2`, include the task in the digest and result provenance. Generate
 separate name enums for requested document fields and requested line fields.
 Omit an entire array from the model schema when the caller selected no fields
 in that group. Only the absent, unrequested group defaults to an empty array in
@@ -222,6 +222,44 @@ Only an authorized reviewer can inspect that crop. An unreadable or unverifiable
 anchor cannot produce a published fact. [Service tests](../../tests/test_service.py)
 cover German scan review, repeated lines, a mixed invoice and receipt, and an
 independent inspection profile.
+
+### Invoice evidence in document@3
+
+For [issue 2](https://github.com/MainSequenceCorp/DocumentIntelligence-backend/issues/2),
+pin new purchase settings to `document@3`. Preserve the exact request for
+work already pinned to v1 or v2. One unchanged native PDF goes to recorded
+inference. Use the same field selection and ask for the shortest *unique*
+contiguous anchor on the given physical page, adding adjacent printed context
+for repeated headings. Request one amount or date per quote. Never add a
+second extraction, a repair call or an automatic switch to images.
+
+Use one local native text layer per response for every citation. Keep it
+outside the prompt and the catalog. Sending a transcript would duplicate
+sensitive data and let hidden text influence the request a second time.
+Derive a per-page search view with a reversible offset map for layout spaces,
+including wraps and spacing around colons and currency signs. Preserve case,
+digits, punctuation, signs and word boundaries. Require one occurrence,
+including overlapping candidates. Reject truncations and conflicting anchors.
+Check the proposed value against the original matched span. Return its
+half-open offsets in the NFC, LF-normalized original page. Evidence replay
+still verifies original and page digests. Native text can differ from
+visible glyphs. A match proves presence in the text layer only. A scan
+requires a rectangle and private human review.
+
+Accept calendar-valid ISO dates, English and German month names and
+unambiguous numeric dates with a four-digit year. German dotted dates
+use day first under the German or explicitly mixed policy. Hold ambiguous
+slash dates and multiple dates. Keep the default English and explicit German
+amount policies strict. Add an opt-in `auto` number format for multilingual
+purchase documents. Require exactly one possible signed decimal and the
+printed precision. Hold ambiguous grouping, conflicting currencies and
+multiple amounts. A printed euro sign can support EUR. A bare dollar sign
+cannot identify a currency. No calculation or silent locale retry is allowed.
+
+Test a synthetic linked multi-page invoice and an image through HTTP v1.
+Include malformed and active PDFs, ambiguous dates, changed amounts,
+unverified spans, provider failures and replay under scoped authorization.
+Hosted model accuracy and the real consumer test remain separate release gates.
 
 ## Recovery and proof
 

@@ -11,6 +11,58 @@ import sys
 import unicodedata
 import warnings
 from hashlib import sha256
+from urllib.parse import urlsplit
+
+
+def inert_link(annotation):
+    """Only passive, absolute URI annotations. Never resolve a link."""
+    if annotation.get("/Subtype") != "/Link" or "/Dest" in annotation:
+        return False
+    action = annotation["/A"]
+    if not isinstance(action, dict) or set(action) - {"/S", "/URI", "/Type"}:
+        return False
+    if action.get("/S") != "/URI" or action.get("/Type", "/Action") != "/Action":
+        return False
+    uri = action.get("/URI")
+    if not isinstance(uri, str) or not 1 <= len(uri) <= 8192:
+        return False
+    if not uri.isprintable() or "\\" in uri or any(c.isspace() for c in uri):
+        return False
+    try:
+        parts = urlsplit(uri)
+        if parts.scheme == "mailto":
+            return not parts.netloc and parts.path.count("@") == 1 and all(parts.path.split("@"))
+        return bool(
+            parts.scheme in ("https", "http")
+            and parts.hostname
+            and parts.username is None
+            and parts.port != 0
+        )
+    except ValueError:
+        return False
+
+
+def check_pdf(pdf):
+    if pdf.is_encrypted:
+        sys.exit(3)
+    if not 1 <= len(pdf.pages) <= 100:
+        sys.exit(4)
+    root = pdf.root_object
+    if any(k in root for k in ("/OpenAction", "/AA", "/AcroForm", "/AF", "/Collection")):
+        sys.exit(5)
+    if "/Names" in root and any(k in root["/Names"] for k in ("/JavaScript", "/EmbeddedFiles")):
+        sys.exit(5)
+    for page in pdf.pages:
+        if any(k in page for k in ("/AA", "/AF", "/A")):
+            sys.exit(5)
+        if "/Annots" not in page:
+            continue
+        for ref in page["/Annots"]:
+            annotation = ref.get_object()
+            if any(k in annotation for k in ("/AA", "/AF", "/FS", "/RichMediaContent", "/JS")):
+                sys.exit(5)
+            if "/A" in annotation and not inert_link(annotation):
+                sys.exit(5)
 
 
 def confine():
@@ -49,31 +101,20 @@ def decode(raw, options):
         import pypdf
 
         pdf = pypdf.PdfReader(io.BytesIO(raw), strict=True)
-        if (
-            not raw.rstrip().endswith(b"%%EOF")
-            or pdf.is_encrypted
-            or not 1 <= len(pdf.pages) <= 100
-        ):
+        if not raw.rstrip().endswith(b"%%EOF"):
             raise ValueError()
-        if any(k in pdf.root_object for k in ("/OpenAction", "/AA", "/AcroForm", "/AF")):
-            raise ValueError()
-        if any(k in pdf.root_object.get("/Names", {}) for k in ("/JavaScript", "/EmbeddedFiles")):
-            raise ValueError()
-        if any(
-            "/AA" in p
-            or any(
-                any(k in a.get_object() for k in ("/A", "/AA", "/FS", "/RichMediaContent"))
-                for a in p.get("/Annots", [])
-            )
-            for p in pdf.pages
-        ):
-            raise ValueError()
+        check_pdf(pdf)
         count = len(pdf.pages)
         media = "application/pdf"
     else:
-        image = Image.open(io.BytesIO(raw), formats=("JPEG", "PNG"))
+        if not raw.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8")):
+            sys.exit(6)
+        try:
+            image = Image.open(io.BytesIO(raw), formats=("JPEG", "PNG"))
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+            sys.exit(7)
         if getattr(image, "n_frames", 1) != 1 or image.width * image.height > 25_000_000:
-            raise ValueError()
+            sys.exit(7)
         media = Image.MIME[image.format]
         image = ImageOps.exif_transpose(image).convert("RGB")
         image.load()
@@ -92,7 +133,7 @@ def decode(raw, options):
             )
             left -= len(text)
             if left < 0:
-                raise ValueError()
+                sys.exit(8)
             texts.append(text)
         result["texts"] = texts
         result["decoder"] = "pypdf/" + pypdf.__version__
@@ -151,8 +192,13 @@ if __name__ == "__main__":
     try:
         confine()
         data = sys.stdin.buffer.read(16 * 1024**2 + 1)
+    except Exception:
+        sys.exit(9)
+    try:
         if not 0 < len(data) <= 16 * 1024**2:
             raise ValueError()
         print(json.dumps(decode(data, json.loads(sys.argv[1]))))
+    except (MemoryError, ImportError):
+        sys.exit(9)
     except Exception:
         sys.exit(2)
